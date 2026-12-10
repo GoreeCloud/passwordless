@@ -2006,3 +2006,134 @@ fn reconcile_unsafe_incomplete_and_cross_authority_refused() {
     assert_eq!(reconcile(&ledger, &auth, &old, &next, &h).0, 2);
     assert_eq!(fs::read(&stage).unwrap(), b"private stage");
 }
+
+fn prove_delta(old: &Temp, new: &Temp, od: &str, nd: &str, key: &Path) -> (i32, String) {
+    cli(
+        &[
+            "--json",
+            "trust",
+            "prove",
+            old.path(),
+            new.path(),
+            P,
+            od,
+            nd,
+        ],
+        &fs::read(key.with_extension("pub")).unwrap(),
+    )
+}
+fn fixture_krl_version(d: &Temp, version: u64, source: &Path, ca: Option<&Path>) -> Vec<u8> {
+    let target = d.0.join("versioned.krl");
+    let mut c = Command::new("/usr/bin/ssh-keygen");
+    c.args(["-q", "-k", "-z", &version.to_string(), "-f"])
+        .arg(&target);
+    if let Some(ca) = ca {
+        c.arg("-s").arg(ca);
+    }
+    assert!(c.arg(source).status().unwrap().success());
+    let bytes = fs::read(&target).unwrap();
+    fs::remove_file(target).unwrap();
+    bytes
+}
+#[test]
+fn trustproof_exact_single_addition_and_preservation() {
+    let (old, k, _ca, user) = empty_setup();
+    let next = Temp::new();
+    let last = Temp::new();
+    let other = k.key("other");
+    let (d, v) = revision(&old);
+    assert_eq!(successor(&old, &next, &d, &user).0, 0);
+    let (d2, _) = revision(&next);
+    let (c, o) = prove_delta(&old, &next, &d, &d2, &user);
+    assert_eq!(c, 0, "{o}");
+    assert!(
+        o.contains("\"old_count\":0")
+            && o.contains("\"new_count\":1")
+            && o.contains("\"additive_revocation_verified\":true")
+            && o.contains("\"repair_authorized\":false")
+    );
+    let before = fs::read(next.0.join("revocations.krl")).unwrap();
+    assert_eq!(successor(&next, &last, &d2, &other).0, 0);
+    let (d3, v3) = revision(&last);
+    assert_eq!(v3, v + 2);
+    let (c, o) = prove_delta(&next, &last, &d2, &d3, &other);
+    assert_eq!(c, 0, "{o}");
+    assert!(o.contains("\"old_count\":1") && o.contains("\"new_count\":2"));
+    assert_eq!(prove_delta(&next, &last, &d2, &d3, &user).0, 2);
+    assert_eq!(prove_delta(&next, &last, &"a".repeat(64), &d3, &other).0, 2);
+    assert_eq!(prove_delta(&next, &last, &d2, &"b".repeat(64), &other).0, 2);
+    assert_eq!(fs::read(next.0.join("revocations.krl")).unwrap(), before);
+    assert_eq!(fs::read_dir(&next.0).unwrap().count(), 2);
+}
+#[test]
+fn trustproof_rejects_removal_extra_and_noop() {
+    let (empty, k, ca, user) = empty_setup();
+    let prior = Temp::new();
+    let other = k.key("other");
+    let third = k.key("third");
+    assert_eq!(successor(&empty, &prior, &revision(&empty).0, &user).0, 0);
+    let (d, v) = revision(&prior);
+    let malicious = Temp::new();
+    anchor(&malicious, &ca);
+    import(
+        &malicious,
+        &fixture_krl_version(&k, v + 1, &other.with_extension("pub"), None),
+    );
+    assert_eq!(
+        prove_delta(&prior, &malicious, &d, &revision(&malicious).0, &other).0,
+        2
+    );
+    let no_op = Temp::new();
+    anchor(&no_op, &ca);
+    import(
+        &no_op,
+        &fixture_krl_version(&k, v + 1, &user.with_extension("pub"), None),
+    );
+    assert_eq!(
+        prove_delta(&prior, &no_op, &d, &revision(&no_op).0, &user).0,
+        2
+    );
+    let multi = Temp::new();
+    let list = k.0.join("list.pub");
+    let mut bytes = Vec::new();
+    for key in [&user, &other, &third] {
+        bytes.extend(fs::read(key.with_extension("pub")).unwrap());
+    }
+    fs::write(&list, bytes).unwrap();
+    anchor(&multi, &ca);
+    import(&multi, &fixture_krl_version(&k, v + 1, &list, None));
+    assert_eq!(
+        prove_delta(&prior, &multi, &d, &revision(&multi).0, &other).0,
+        2
+    );
+}
+#[test]
+fn trustproof_unsupported_sections_and_unsafe_context() {
+    let (old, k, ca, user) = empty_setup();
+    let other = k.key("other");
+    let candidate = Temp::new();
+    let (d, v) = revision(&old);
+    anchor(&candidate, &ca);
+    let serials = k.0.join("serials");
+    fs::write(&serials, b"serial: 7\n").unwrap();
+    import(
+        &candidate,
+        &fixture_krl_version(&k, v + 1, &serials, Some(&ca.with_extension("pub"))),
+    );
+    assert_eq!(
+        prove_delta(&old, &candidate, &d, &revision(&candidate).0, &user).0,
+        2
+    );
+    let next = Temp::new();
+    assert_eq!(successor(&old, &next, &d, &user).0, 0);
+    let (d2, _) = revision(&next);
+    assert_eq!(prove_delta(&old, &old, &d, &d, &user).0, 2);
+    let alt = Temp::new();
+    anchor(&alt, &other);
+    import(&alt, &fs::read(next.0.join("revocations.krl")).unwrap());
+    assert_eq!(prove_delta(&old, &alt, &d, &revision(&alt).0, &user).0, 2);
+    let marker = next.0.join(".trust-successor-pending");
+    fs::write(&marker, b"interruption").unwrap();
+    assert_eq!(prove_delta(&old, &next, &d, &d2, &user).0, 2);
+    assert_eq!(fs::read(&marker).unwrap(), b"interruption");
+}

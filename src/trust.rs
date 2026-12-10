@@ -338,6 +338,81 @@ pub(crate) fn revision_store(s: &Store, p: &str) -> Result<Revision, Error> {
         version: version(&file)?,
     })
 }
+// Compare exactly one nominated addition in the deliberately restricted
+// explicit bare Ed25519 profile. Existing general KRL readers are unchanged.
+pub struct AdditiveProof {
+    pub old_count: usize,
+    pub new_count: usize,
+    pub version: u64,
+}
+pub fn prove(
+    old: &Path,
+    new: &Path,
+    p: &str,
+    old_digest: &str,
+    new_digest: &str,
+    revoked: &str,
+) -> Result<AdditiveProof, Error> {
+    if !principal(p) || !challenge(old_digest) || !challenge(new_digest) {
+        return Err(Error::Input);
+    }
+    let nominated = ca_key(revoked)?;
+    let a = Store::open(old).map_err(store)?;
+    let b = Store::open(new).map_err(store)?;
+    if a.identity().map_err(store)? == b.identity().map_err(store)? {
+        return Err(Error::Input);
+    }
+    inventory(&a)?;
+    inventory(&b)?;
+    let anchor = load_anchor(&a)?;
+    if anchor.0 != p || load_anchor(&b)? != anchor {
+        return Err(Error::Rejected);
+    }
+    let prior = a.read_bytes(KRL, KRL_LIMIT).map_err(store)?;
+    let next = b.read_bytes(KRL, KRL_LIMIT).map_err(store)?;
+    if snapshot_id(&anchor.0, &anchor.1, &prior)? != old_digest
+        || snapshot_id(&anchor.0, &anchor.1, &next)? != new_digest
+    {
+        return Err(Error::Rejected);
+    }
+    let old_set = crate::trustproof::parse(&prior)?;
+    let new_set = crate::trustproof::parse(&next)?;
+    let sa = Scratch::new()?;
+    let sb = Scratch::new()?;
+    if version(&validate_krl(&prior, &sa)?)? != old_set.version
+        || version(&validate_krl(&next, &sb)?)? != new_set.version
+    {
+        return Err(Error::Profile);
+    }
+    if old_set.version.checked_add(1) != Some(new_set.version)
+        || !old_set.keys.is_subset(&new_set.keys)
+        || new_set.keys.len() != old_set.keys.len() + 1
+    {
+        return Err(Error::Rejected);
+    }
+    let added = new_set
+        .keys
+        .difference(&old_set.keys)
+        .next()
+        .ok_or(Error::Rejected)?;
+    if !crate::trustproof::nominated(added, &nominated)? {
+        return Err(Error::Rejected);
+    }
+    inventory(&a)?;
+    inventory(&b)?;
+    if load_anchor(&a)? != anchor
+        || load_anchor(&b)? != anchor
+        || a.read_bytes(KRL, KRL_LIMIT).map_err(store)? != prior
+        || b.read_bytes(KRL, KRL_LIMIT).map_err(store)? != next
+    {
+        return Err(Error::Store);
+    }
+    Ok(AdditiveProof {
+        old_count: old_set.keys.len(),
+        new_count: new_set.keys.len(),
+        version: new_set.version,
+    })
+}
 pub fn successor(
     old: &Path,
     new: &Path,

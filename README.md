@@ -46,3 +46,5 @@ See [FreshGuard](docs/FRESHGUARD.md) for durable single-use signed checkpoint ch
 Coordinated development revocation: see [TrustLedger](docs/TRUSTLEDGER.md) for ledger revoke, publication ordering and recovery boundaries.
 
 Read-only coordinated trust recovery diagnostics: see [RecoveryGuard](docs/RECOVERYGUARD.md).
+
+See [TrustProof](docs/TRUSTPROOF.md) for independently checkable explicit-Ed25519 revocation additions; general KRL semantics and repair remain outside scope.
