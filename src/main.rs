@@ -1,10 +1,11 @@
 #![forbid(unsafe_code)]
 use gc_passwordless::{
-    assess, bounded_input, credential, local, migration_status, policy, proof, registry, CHECKS,
+    assess, bounded_input, credential, local, migration_status, policy, proof, registry, trust,
+    CHECKS,
 };
 use std::{env, fs, io, process::ExitCode};
 
-const HELP: &str = "GoreeCloud Passwordless — owner-local development foundation\n\nUsage: gc-passwordless [--json] <status|doctor|capabilities|audit ssh-config|migrate --dry-run|policy default|policy check|device inspect|cert inspect|policy save DIR|policy show DIR|proof challenge|proof verify|device enroll DIR|device status DIR ID|device revoke DIR ID|nonce issue DIR ID SESSION TTL|nonce verify DIR ID SESSION>\n       gc-passwordless --help | --version\n\nAudit and migration read an untrusted normalized sshd -T transcript from stdin.\nPolicy check and public credential inspection also read explicit stdin.\nPolicy save and registry operations write only explicit owner-local stores. No host changes, credential issuance, authentication or authorization.\n";
+const HELP: &str = "GoreeCloud Passwordless — owner-local development foundation\n\nUsage: gc-passwordless [--json] <status|doctor|capabilities|audit ssh-config|migrate --dry-run|policy default|policy check|device inspect|cert inspect|policy save DIR|policy show DIR|proof challenge|proof verify|device enroll DIR|device status DIR ID|device revoke DIR ID|nonce issue DIR ID SESSION TTL|nonce verify DIR ID SESSION|trust anchor DIR PRINCIPAL|trust krl DIR|trust status DIR|cert verify DIR PRINCIPAL CHALLENGE>\n       gc-passwordless --help | --version\n\nAudit and migration read an untrusted normalized sshd -T transcript from stdin.\nPolicy check and public credential inspection also read explicit stdin.\nPolicy save and registry operations write only explicit owner-local stores. No host changes, credential issuance, authentication or authorization.\n";
 
 fn presence(path: &str) -> &'static str {
     match fs::symlink_metadata(path) {
@@ -22,6 +23,17 @@ fn registry_error(e: registry::Error, json: bool) -> u8 {
         );
     } else {
         eprintln!("Registry operation rejected: {}", e.label());
+    }
+    2
+}
+fn trust_error(e: trust::Error, json: bool) -> u8 {
+    if json {
+        println!(
+            r#"{{"schema":1,"status":"{}","authorized":false}}"#,
+            e.label()
+        );
+    } else {
+        eprintln!("Trust operation rejected: {}", e.label());
     }
     2
 }
@@ -63,11 +75,11 @@ fn run() -> Result<(), u8> {
         ["capabilities"] => {
             if json {
                 println!(
-                    r#"{{"schema":1,"implemented":["status","doctor","capabilities","audit ssh-config","migrate --dry-run","policy default","policy check","device inspect","cert inspect","policy save DIR","policy show DIR","proof challenge","proof verify","device enroll DIR","device status DIR ID","device revoke DIR ID","nonce issue DIR ID SESSION TTL","nonce verify DIR ID SESSION"],"credential_issuance":false,"host_mutation":false}}"#
+                    r#"{{"schema":1,"implemented":["status","doctor","capabilities","audit ssh-config","migrate --dry-run","policy default","policy check","device inspect","cert inspect","policy save DIR","policy show DIR","proof challenge","proof verify","device enroll DIR","device status DIR ID","device revoke DIR ID","nonce issue DIR ID SESSION TTL","nonce verify DIR ID SESSION","trust anchor DIR PRINCIPAL","trust krl DIR","trust status DIR","cert verify DIR PRINCIPAL CHALLENGE"],"credential_issuance":false,"host_mutation":false}}"#
                 );
             } else {
                 println!(
-                    "status, doctor, capabilities, audit ssh-config, migrate --dry-run, policy default, policy check, device inspect, cert inspect, policy save DIR, policy show DIR, proof challenge, proof verify, device enroll/status/revoke, nonce issue/verify"
+                    "status, doctor, capabilities, audit ssh-config, migrate --dry-run, policy default, policy check, device inspect, cert inspect, policy save DIR, policy show DIR, proof challenge, proof verify, device enroll/status/revoke, nonce issue/verify, trust anchor/krl/status, cert verify"
                 );
             }
         }
@@ -98,6 +110,59 @@ fn run() -> Result<(), u8> {
                 println!(
                     "Presence is not evidence of usability, identity, trust or configuration."
                 );
+            }
+        }
+        ["trust", "anchor", dir, principal] => {
+            let input = bounded_input(io::stdin().lock())
+                .map_err(|_| trust_error(trust::Error::Input, json))?;
+            trust::anchor(std::path::Path::new(dir), principal, &input)
+                .map_err(|e| trust_error(e, json))?;
+            if json {
+                println!(r#"{{"schema":1,"status":"local_ca_anchor_created","authorized":false}}"#);
+            } else {
+                println!("Local CA anchor created; KRL required before verification.");
+            }
+        }
+        ["trust", "krl", dir] => {
+            use std::io::Read;
+            let mut input = Vec::new();
+            io::stdin()
+                .lock()
+                .take(65537)
+                .read_to_end(&mut input)
+                .map_err(|_| trust_error(trust::Error::Input, json))?;
+            trust::import_krl(std::path::Path::new(dir), &input)
+                .map_err(|e| trust_error(e, json))?;
+            if json {
+                println!(
+                    r#"{{"schema":1,"status":"local_krl_snapshot_created","freshness_verified":false,"authorized":false}}"#
+                );
+            } else {
+                println!("Local KRL snapshot created; freshness not established.");
+            }
+        }
+        ["trust", "status", dir] => {
+            let ready =
+                trust::status(std::path::Path::new(dir)).map_err(|e| trust_error(e, json))?;
+            if json {
+                println!(
+                    r#"{{"schema":1,"status":"local_anchor_present","krl_present":{ready},"freshness_verified":false,"authorized":false}}"#
+                );
+            } else {
+                println!("Local anchor present; KRL present: {ready}; freshness not established.");
+            }
+        }
+        ["cert", "verify", dir, principal, challenge] => {
+            let sig = bounded_input(io::stdin().lock())
+                .map_err(|_| trust_error(trust::Error::Input, json))?;
+            trust::verify(std::path::Path::new(dir), principal, challenge, &sig)
+                .map_err(|e| trust_error(e, json))?;
+            if json {
+                println!(
+                    r#"{{"schema":1,"status":"local_certificate_signature_verified","ca_snapshot_matched":true,"krl_snapshot_checked":true,"freshness_verified":false,"authorized":false}}"#
+                );
+            } else {
+                println!("Certificate signature verified against local CA and KRL snapshot; no freshness or access authorization.");
             }
         }
         ["device", "enroll", dir] => {

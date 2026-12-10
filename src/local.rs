@@ -70,7 +70,7 @@ impl Store {
         let path = PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()));
         Ok(Self { dir, path, uid })
     }
-    pub(crate) fn read(&self, name: &str) -> io::Result<String> {
+    fn open_private(&self, name: &str) -> io::Result<File> {
         let file = OpenOptions::new()
             .read(true)
             .custom_flags(NOFOLLOW | NONBLOCK)
@@ -79,7 +79,20 @@ impl Store {
         if !m.is_file() || m.uid() != self.uid || m.mode() & 0o7777 != 0o600 || m.nlink() != 1 {
             return Err(err());
         }
-        bounded_input(file)
+        Ok(file)
+    }
+    pub(crate) fn read(&self, name: &str) -> io::Result<String> {
+        bounded_input(self.open_private(name)?)
+    }
+    pub(crate) fn read_bytes(&self, name: &str, limit: usize) -> io::Result<Vec<u8>> {
+        let mut v = Vec::new();
+        self.open_private(name)?
+            .take((limit + 1) as u64)
+            .read_to_end(&mut v)?;
+        if v.len() > limit {
+            return Err(err());
+        }
+        Ok(v)
     }
     pub(crate) fn create(&self, name: &str) -> io::Result<File> {
         let f = OpenOptions::new()

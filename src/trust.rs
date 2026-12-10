@@ -1,0 +1,341 @@
+//! Owner-selected immutable CA/KRL snapshot and restricted SSHSIG certificate profile.
+use crate::{
+    credential::{self, Kind},
+    local::{self, Store},
+    proof,
+};
+use std::{
+    fs,
+    io::{self, Read, Write},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+pub const NAMESPACE: &str = "goreecloud-passwordless-cert-v1";
+const KRL_LIMIT: usize = 65536;
+const ANCHOR: &str = "anchor.conf";
+const KRL: &str = "revocations.krl";
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    Input,
+    Store,
+    Unavailable,
+    Rejected,
+    Profile,
+}
+impl Error {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Input => "invalid_trust_input",
+            Self::Store => "trust_snapshot_missing_or_indeterminate",
+            Self::Unavailable => "openssh_verifier_unavailable",
+            Self::Rejected => "certificate_signature_or_trust_rejected",
+            Self::Profile => "certificate_profile_rejected",
+        }
+    }
+}
+fn store(_: io::Error) -> Error {
+    Error::Store
+}
+fn principal(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'@'))
+}
+fn challenge(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+fn ca_key(input: &str) -> Result<String, Error> {
+    let (alg, _, canon) = credential::normalize(input, Kind::Key).map_err(|_| Error::Input)?;
+    if alg != "ssh-ed25519"
+        || !canon.strip_prefix("ssh-ed25519 ").is_some_and(|v| {
+            v.trim_end().len() == 68
+                && v.trim_end()
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/'))
+        })
+    {
+        return Err(Error::Input);
+    }
+    credential::inspect(&canon, Kind::Key).map_err(|_| Error::Input)?;
+    Ok(canon)
+}
+struct Scratch(PathBuf);
+impl Scratch {
+    fn new() -> Result<Self, Error> {
+        let p = PathBuf::from("/tmp").join(format!(
+            "gc-pw-cert-{}",
+            local::random_hex().map_err(store)?
+        ));
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&p)
+            .map_err(store)?;
+        Ok(Self(p))
+    }
+    fn write(&self, name: &str, data: &[u8]) -> Result<PathBuf, Error> {
+        let p = self.0.join(name);
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&p)
+            .map_err(store)?;
+        f.write_all(data).map_err(store)?;
+        Ok(p)
+    }
+}
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        for n in ["allowed", "signature", "krl"] {
+            let _ = fs::remove_file(self.0.join(n));
+        }
+        let _ = fs::remove_dir(&self.0);
+    }
+}
+fn command(program: &str) -> Command {
+    let mut c = Command::new("/usr/bin/timeout");
+    c.args(["--kill-after=1s", "3s", program])
+        .env_clear()
+        .env("LC_ALL", "C")
+        .env("TZ", "UTC")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    c
+}
+fn run(mut cmd: Command, input: &[u8]) -> Result<String, Error> {
+    let mut child = cmd.spawn().map_err(|_| Error::Unavailable)?;
+    let wrote = child
+        .stdin
+        .take()
+        .ok_or(Error::Unavailable)?
+        .write_all(input);
+    let mut output = Vec::new();
+    let read = child
+        .stdout
+        .take()
+        .ok_or(Error::Unavailable)?
+        .take(65537)
+        .read_to_end(&mut output);
+    let status = child.wait().map_err(|_| Error::Unavailable)?;
+    if wrote.is_err() || read.is_err() || !status.success() {
+        return Err(Error::Rejected);
+    }
+    if output.len() > 65536 {
+        return Err(Error::Rejected);
+    }
+    String::from_utf8(output).map_err(|_| Error::Rejected)
+}
+fn validate_krl(bytes: &[u8], scratch: &Scratch) -> Result<PathBuf, Error> {
+    if bytes.len() > KRL_LIMIT || !bytes.starts_with(b"SSHKRL\n\0") {
+        return Err(Error::Input);
+    }
+    let path = scratch.write("krl", bytes)?;
+    let mut c = command("/usr/bin/ssh-keygen");
+    c.args(["-Q", "-l", "-f"]).arg(&path);
+    run(c, b"")?;
+    Ok(path)
+}
+fn inventory(s: &Store) -> Result<(), Error> {
+    for e in s.entries().map_err(store)? {
+        let e = e.map_err(store)?;
+        let name = e.file_name();
+        if name != ANCHOR && name != KRL {
+            return Err(Error::Store);
+        }
+    }
+    Ok(())
+}
+fn publish(s: &Store, name: &str, bytes: &[u8]) -> Result<(), Error> {
+    let stage = format!(".trust-stage-{}", local::random_hex().map_err(store)?);
+    let mut f = s.create(&stage).map_err(store)?;
+    f.write_all(bytes).map_err(store)?;
+    f.sync_all().map_err(store)?;
+    let link = s.link(&stage, name);
+    drop(f);
+    if let Err(e) = link {
+        if e.kind() == io::ErrorKind::AlreadyExists {
+            s.remove(&stage).map_err(store)?;
+            s.sync().map_err(store)?;
+        }
+        return Err(Error::Store);
+    }
+    s.remove(&stage).map_err(store)?;
+    s.sync().map_err(store)?;
+    if s.read_bytes(name, KRL_LIMIT).map_err(store)? != bytes {
+        return Err(Error::Store);
+    }
+    Ok(())
+}
+fn load_anchor(s: &Store) -> Result<(String, String), Error> {
+    let text = s.read(ANCHOR).map_err(store)?;
+    let (p, k) = text.split_once('\n').ok_or(Error::Store)?;
+    if !principal(p) {
+        return Err(Error::Store);
+    }
+    let key = ca_key(k).map_err(|_| Error::Store)?;
+    if key != k {
+        return Err(Error::Store);
+    }
+    Ok((p.into(), key))
+}
+pub fn anchor(path: &Path, p: &str, input: &str) -> Result<(), Error> {
+    if !principal(p) {
+        return Err(Error::Input);
+    }
+    let key = ca_key(input)?;
+    let s = Store::open(path).map_err(store)?;
+    inventory(&s)?;
+    publish(&s, ANCHOR, format!("{p}\n{key}").as_bytes())
+}
+pub fn import_krl(path: &Path, bytes: &[u8]) -> Result<(), Error> {
+    let s = Store::open(path).map_err(store)?;
+    inventory(&s)?;
+    load_anchor(&s)?;
+    let scratch = Scratch::new()?;
+    validate_krl(bytes, &scratch)?;
+    publish(&s, KRL, bytes)
+}
+pub fn status(path: &Path) -> Result<bool, Error> {
+    let s = Store::open(path).map_err(store)?;
+    inventory(&s)?;
+    load_anchor(&s)?;
+    match s.read_bytes(KRL, KRL_LIMIT) {
+        Ok(bytes) => {
+            validate_krl(&bytes, &Scratch::new()?)?;
+            Ok(true)
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(Error::Store),
+    }
+}
+fn time(s: &str) -> Result<i64, Error> {
+    if s.len() != 19
+        || !s.bytes().enumerate().all(|(i, b)| match i {
+            4 | 7 => b == b'-',
+            10 => b == b'T',
+            13 | 16 => b == b':',
+            _ => b.is_ascii_digit(),
+        })
+    {
+        return Err(Error::Profile);
+    }
+    let mut c = command("/usr/bin/date");
+    c.args(["-u", "-d", s, "+%s"]);
+    let o = run(c, b"").map_err(|_| Error::Profile)?;
+    o.trim_end().parse().map_err(|_| Error::Profile)
+}
+fn profile(text: &str, p: &str) -> Result<(), Error> {
+    let l: Vec<_> = text.lines().map(str::trim).collect();
+    if l.len() != 10
+        || l[0] != "/dev/stdin:"
+        || l[1] != "Type: ssh-ed25519-cert-v01@openssh.com user certificate"
+        || !l[2].starts_with("Public key: ED25519-CERT SHA256:")
+        || !l[3].starts_with("Signing CA: ED25519 SHA256:")
+        || !l[3].ends_with("(using ssh-ed25519)")
+        || !l[4]
+            .strip_prefix("Key ID: \"")
+            .and_then(|v| v.strip_suffix('"'))
+            .is_some_and(principal)
+        || !l[5]
+            .strip_prefix("Serial: ")
+            .is_some_and(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
+        || l[7] != "Principals:"
+        || l[8] != p
+        || l[9] != "Critical Options: (none)"
+    {
+        // extension line checked below in exact layout
+        return Err(Error::Profile);
+    }
+    Ok(())
+}
+fn cert_profile(text: &str, p: &str) -> Result<(i64, i64), Error> {
+    let (prefix, ext) = text.rsplit_once('\n').ok_or(Error::Profile)?; // trailing LF required
+    if !ext.is_empty() {
+        return Err(Error::Profile);
+    }
+    let (base, last) = prefix.rsplit_once('\n').ok_or(Error::Profile)?;
+    if last.trim() != "Extensions: (none)" {
+        return Err(Error::Profile);
+    }
+    profile(base, p)?;
+    let valid = base
+        .lines()
+        .nth(6)
+        .and_then(|l| l.trim().strip_prefix("Valid: from "))
+        .and_then(|l| l.split_once(" to "))
+        .ok_or(Error::Profile)?;
+    let (start, end) = (time(valid.0)?, time(valid.1)?);
+    if !end
+        .checked_sub(start)
+        .is_some_and(|v| (1..=1800).contains(&v))
+    {
+        return Err(Error::Profile);
+    }
+    Ok((start, end))
+}
+pub fn verify(path: &Path, p: &str, nonce: &str, sig: &str) -> Result<(), Error> {
+    if !principal(p) || !challenge(nonce) {
+        return Err(Error::Input);
+    }
+    proof::validate_signature(sig).map_err(|_| Error::Input)?;
+    let s = Store::open(path).map_err(store)?;
+    inventory(&s)?;
+    let (expected, key) = load_anchor(&s)?;
+    if expected != p {
+        return Err(Error::Rejected);
+    }
+    let krl = s.read_bytes(KRL, KRL_LIMIT).map_err(store)?;
+    let scratch = Scratch::new()?;
+    let revocations = validate_krl(&krl, &scratch)?;
+    let allowed = scratch.write(
+        "allowed",
+        format!("{p} cert-authority,namespaces=\"{NAMESPACE}\" {key}").as_bytes(),
+    )?;
+    let signature = scratch.write("signature", sig.as_bytes())?;
+    let mut c = command("/usr/bin/ssh-keygen");
+    c.args(["-Y", "verify", "-O", "print-pubkey", "-f"])
+        .arg(allowed)
+        .args(["-I", p, "-n", NAMESPACE, "-s"])
+        .arg(signature)
+        .arg("-r")
+        .arg(revocations);
+    let message = format!("principal={p}\nchallenge={nonce}\n");
+    let result = run(c, message.as_bytes())?;
+    let mut l = result.lines();
+    let good = l.next().ok_or(Error::Rejected)?;
+    let cert = l.next().ok_or(Error::Rejected)?;
+    if !good.starts_with(&format!(
+        "Good \"{NAMESPACE}\" signature for {p} with ED25519-CERT key SHA256:"
+    )) || l.next().is_some()
+    {
+        return Err(Error::Profile);
+    }
+    let (alg, _, cert) =
+        credential::normalize(cert, Kind::Certificate).map_err(|_| Error::Profile)?;
+    if alg != "ssh-ed25519-cert-v01@openssh.com" {
+        return Err(Error::Profile);
+    }
+    let mut c = command("/usr/bin/ssh-keygen");
+    c.args(["-L", "-f", "/dev/stdin"]);
+    let report = run(c, cert.as_bytes())?;
+    let (start, end) = cert_profile(&report, p)?;
+    // Verify snapshot still present and exact, not a freshness claim.
+    inventory(&s)?;
+    if load_anchor(&s)? != (expected, key) || s.read_bytes(KRL, KRL_LIMIT).map_err(store)? != krl {
+        return Err(Error::Store);
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| Error::Profile)?
+        .as_secs();
+    let now = i64::try_from(now).map_err(|_| Error::Profile)?;
+    if now < start || now >= end {
+        return Err(Error::Profile);
+    }
+    Ok(())
+}
