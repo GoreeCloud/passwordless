@@ -40,3 +40,5 @@ RecoveryGuard supports exact-content SHA-256 receipts and comparison for quiesce
 See [TrustLedger](docs/TRUSTLEDGER.md) for hash-linked observations of the active local trust authority and independent head comparison.
 
 See [TrustFresh](docs/TRUSTFRESH.md) for signed time-bounded local checkpoint verification.
+
+See [FreshGuard](docs/FRESHGUARD.md) for durable single-use signed checkpoint challenges.

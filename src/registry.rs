@@ -101,7 +101,7 @@ struct Record {
     revoked: bool,
     active: Option<Active>,
 }
-fn boot_valid(s: &str) -> bool {
+pub(crate) fn boot_valid(s: &str) -> bool {
     s.len() == 36
         && s.bytes().enumerate().all(|(i, b)| {
             if [8, 13, 18, 23].contains(&i) {
@@ -111,7 +111,7 @@ fn boot_valid(s: &str) -> bool {
             }
         })
 }
-fn clock() -> Result<(String, u64), Error> {
+pub(crate) fn clock() -> Result<(String, u64), Error> {
     let mut boot = String::new();
     fs::File::open("/proc/sys/kernel/random/boot_id")
         .map_err(store)?

@@ -3,6 +3,7 @@ use std::io::{self, Read};
 pub mod authority;
 pub mod credential;
 pub mod fresh;
+pub mod freshguard;
 pub mod ledger;
 pub mod local;
 pub mod policy;
