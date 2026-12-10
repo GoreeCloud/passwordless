@@ -1718,3 +1718,166 @@ fn guard_stale_revision_and_boot_mismatch() {
         0
     );
 }
+
+fn coordinated_revoke(
+    l: &Temp,
+    a: &Temp,
+    old: &Temp,
+    new: &Temp,
+    h: &str,
+    d: &str,
+    key: &Path,
+) -> (i32, String) {
+    cli(
+        &[
+            "ledger",
+            "revoke",
+            l.path(),
+            a.path(),
+            old.path(),
+            new.path(),
+            h,
+            d,
+        ],
+        &fs::read(key.with_extension("pub")).unwrap(),
+    )
+}
+#[test]
+fn coordinated_revoke_preserves_history_and_checkpoint_context() {
+    let (old, k, ca, user) = empty_setup();
+    let auth = Temp::new();
+    let ledger = Temp::new();
+    let next = Temp::new();
+    let last = Temp::new();
+    let other = k.key("other-revoked");
+    let signer = k.key("checkpoint-signer");
+    let (_, d, v) = auth_init(&auth, &old);
+    let h = ledger_init(&ledger, &auth, &old);
+    let prior = fs::read(old.0.join("revocations.krl")).unwrap();
+    let (c, o) = coordinated_revoke(&ledger, &auth, &old, &next, &h, &d, &other);
+    assert_eq!(c, 0, "{o}");
+    let (h2, v2, count) = ledger_head(&ledger);
+    assert_eq!((v2, count), (v + 1, 2));
+    assert_ne!(h, h2);
+    let (d2, _) = revision(&next);
+    assert_eq!(fs::read(old.0.join("revocations.krl")).unwrap(), prior);
+    assert_eq!(cli(&["ledger", "verify", ledger.path(), &h2], b"").0, 0);
+    let n = "a".repeat(64);
+    assert_eq!(fresh_prepare(&ledger, &auth, &old, &h, &n, "120").0, 2);
+    let (c, m) = fresh_prepare(&ledger, &auth, &next, &h2, &n, "120");
+    assert_eq!(c, 0, "{m}");
+    assert_eq!(
+        fresh_verify(
+            &ledger,
+            &auth,
+            &next,
+            &h2,
+            &n,
+            &fresh_pin(&signer),
+            &fresh_payload(&signer, &m, FRESH_NS)
+        )
+        .0,
+        0
+    );
+    let cert = cert(&ca, &user, Some(P), "-1m:+5m", &[]);
+    let sig = sign(&cert, P, NONCE, gc_passwordless::trust::NAMESPACE);
+    assert_eq!(check(&next, P, NONCE, &sig).0, 0);
+    assert_eq!(
+        coordinated_revoke(&ledger, &auth, &next, &last, &h2, &d2, &user).0,
+        0
+    );
+    let (h3, v3, c3) = ledger_head(&ledger);
+    assert_eq!((v3, c3), (v + 2, 3));
+    assert_ne!(h3, h2);
+    assert_eq!(check(&last, P, NONCE, &sig).0, 2);
+    assert_eq!(check(&old, P, NONCE, &sig).0, 0);
+}
+#[test]
+fn coordinated_revoke_conflicts_leave_destination_empty() {
+    let (old, k, _ca, user) = empty_setup();
+    let auth = Temp::new();
+    let alt = Temp::new();
+    let ledger = Temp::new();
+    let next = Temp::new();
+    let other = k.key("other");
+    let (_, d, v) = auth_init(&auth, &old);
+    auth_init(&alt, &old);
+    let h = ledger_init(&ledger, &auth, &old);
+    for (a, head, digest) in [
+        (&auth, "f".repeat(64), d.clone()),
+        (&auth, h.clone(), "e".repeat(64)),
+        (&alt, h.clone(), d.clone()),
+    ] {
+        assert_eq!(
+            coordinated_revoke(&ledger, a, &old, &next, &head, &digest, &user).0,
+            2
+        );
+        assert_eq!(fs::read_dir(&next.0).unwrap().count(), 0);
+        assert_eq!(ledger_head(&ledger), (h.clone(), v, 1));
+    }
+    let occupied = next.0.join("occupied");
+    fs::write(&occupied, b"preserve").unwrap();
+    assert_eq!(
+        coordinated_revoke(&ledger, &auth, &old, &next, &h, &d, &user).0,
+        2
+    );
+    assert_eq!(fs::read(&occupied).unwrap(), b"preserve");
+    assert_eq!(ledger_head(&ledger), (h.clone(), v, 1));
+    let unmanaged = Temp::new();
+    assert_eq!(auth_revoke(&auth, &old, &unmanaged, &d, &other).0, 0);
+    let target = Temp::new();
+    assert_eq!(
+        coordinated_revoke(
+            &ledger,
+            &auth,
+            &unmanaged,
+            &target,
+            &h,
+            &revision(&unmanaged).0,
+            &user
+        )
+        .0,
+        2
+    );
+    assert_eq!(fs::read_dir(&target.0).unwrap().count(), 0);
+    assert_eq!(ledger_head(&ledger), (h, v, 1));
+}
+#[test]
+fn coordinated_revoke_concurrent_single_winner_and_retained_lock() {
+    let (old, k, _ca, user) = empty_setup();
+    let auth = Temp::new();
+    let ledger = Temp::new();
+    let n1 = Temp::new();
+    let n2 = Temp::new();
+    let other = k.key("other");
+    let (_, d, v) = auth_init(&auth, &old);
+    let h = ledger_init(&ledger, &auth, &old);
+    let (x, y) = std::thread::scope(|s| {
+        let x = s.spawn(|| coordinated_revoke(&ledger, &auth, &old, &n1, &h, &d, &user));
+        let y = s.spawn(|| coordinated_revoke(&ledger, &auth, &old, &n2, &h, &d, &other));
+        (x.join().unwrap(), y.join().unwrap())
+    });
+    assert!(matches!((x.0, y.0), (0, 2) | (2, 0)));
+    let (h2, v2, c) = ledger_head(&ledger);
+    assert_eq!((v2, c), (v + 1, 2));
+    let (active, unused) = if x.0 == 0 { (&n1, &n2) } else { (&n2, &n1) };
+    assert_eq!(fs::read_dir(&unused.0).unwrap().count(), 0);
+    let lock = auth.0.join(".authority-lock");
+    fs::write(&lock, b"interrupted").unwrap();
+    fs::set_permissions(&lock, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(
+        coordinated_revoke(
+            &ledger,
+            &auth,
+            active,
+            unused,
+            &h2,
+            &revision(active).0,
+            &other
+        )
+        .0,
+        2
+    );
+    assert_eq!(fs::read(&lock).unwrap(), b"interrupted");
+    assert_eq!(ledger_head(&ledger).0, h2);
+}

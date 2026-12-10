@@ -287,3 +287,145 @@ pub(crate) fn observe_current<T>(
         .map_err(observe_error)?
     })
 }
+
+// Coordinated additive revocation. Preserve the existing ledger -> authority
+// lock order. Both stores stay blocked on indeterminate publication failure.
+pub struct Revoke<'a> {
+    pub authority: &'a Path,
+    pub old: &'a Path,
+    pub new: &'a Path,
+    pub head: &'a str,
+    pub digest: &'a str,
+    pub key: &'a str,
+}
+pub fn revoke(path: &Path, c: &Revoke<'_>) -> Result<Summary, Error> {
+    revoke_with(path, c, write)
+}
+fn revoke_with(
+    path: &Path,
+    c: &Revoke<'_>,
+    publish: impl FnOnce(&Store, &Ledger, bool) -> Result<(), Error>,
+) -> Result<Summary, Error> {
+    let mut publish = Some(publish);
+
+    if !hex(c.head) || !hex(c.digest) {
+        return Err(Error::Input);
+    }
+    locked(path, |s| {
+        let mut l = load(s)?;
+        if l.summary()?.head != c.head {
+            return Err(Error::Conflict);
+        }
+        if l.entries.len() == LIMIT {
+            return Err(Error::Limit);
+        }
+        authority::advance_recorded(
+            c.authority,
+            c.old,
+            c.new,
+            c.digest,
+            c.key,
+            |a, successor| {
+                if !successor {
+                    let last = l.entries.last().ok_or(authority::Error::Store)?;
+                    if a.id != l.id || a.version != last.version || a.digest != last.snapshot {
+                        return Err(authority::Error::Conflict);
+                    }
+                    return Ok(());
+                }
+                l.append(a).map_err(|_| authority::Error::Store)?;
+                publish.take().ok_or(authority::Error::Store)?(s, &l, true)
+                    .map_err(|_| authority::Error::Store)
+            },
+        )
+        .map_err(observe_error)?;
+        l.summary()
+    })
+}
+
+#[cfg(test)]
+mod coordinated_tests {
+    use super::*;
+    use std::{fs, os::unix::fs::DirBuilderExt, path::PathBuf, process::Command};
+    struct Temp(PathBuf);
+    impl Temp {
+        fn new() -> Self {
+            let p = std::env::temp_dir().join(format!(
+                "gc-pw-coordinated-test-{}",
+                local::random_hex().unwrap()
+            ));
+            fs::DirBuilder::new().mode(0o700).create(&p).unwrap();
+            Self(p)
+        }
+        fn dir(&self, n: &str) -> PathBuf {
+            let p = self.0.join(n);
+            fs::DirBuilder::new().mode(0o700).create(&p).unwrap();
+            p
+        }
+    }
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    #[test]
+    fn failed_ledger_publication_retains_both_markers() {
+        let t = Temp::new();
+        let old = t.dir("old");
+        let next = t.dir("next");
+        let auth = t.dir("auth");
+        let ledger = t.dir("ledger");
+        let ca = t.0.join("ca");
+        let krl = t.0.join("fixture.krl");
+        assert!(Command::new("/usr/bin/ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+            .arg(&ca)
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("/usr/bin/ssh-keygen")
+            .args(["-q", "-k", "-f"])
+            .arg(&krl)
+            .arg("/dev/null")
+            .status()
+            .unwrap()
+            .success());
+        let key = fs::read_to_string(ca.with_extension("pub")).unwrap();
+        trust::anchor(&old, "fixture", &key).unwrap();
+        trust::import_krl(&old, &fs::read(krl).unwrap()).unwrap();
+        let prior = trust::revision(&old, "fixture").unwrap();
+        authority::init(&auth, &old, "fixture", &prior.digest).unwrap();
+        let head = init(&ledger, &auth, &old).unwrap().head;
+        let before_auth = fs::read(auth.join("authority.conf")).unwrap();
+        let c = Revoke {
+            authority: &auth,
+            old: &old,
+            new: &next,
+            head: &head,
+            digest: &prior.digest,
+            key: &key,
+        };
+        // Simulate a failure after the ledger file has been published/read back,
+        // before the authority record can be advanced. No runtime fault switch.
+        let result = revoke_with(&ledger, &c, |s, l, replace| {
+            write(s, l, replace)?;
+            Err(Error::Store)
+        });
+        assert!(matches!(result, Err(Error::Store)));
+        assert_eq!(fs::read(auth.join("authority.conf")).unwrap(), before_auth);
+        assert!(auth.join(".authority-lock").exists());
+        assert!(ledger.join(".ledger-lock").exists());
+        assert!(authority::status(&auth).is_err());
+        assert!(status(&ledger).is_err());
+        assert_eq!(
+            trust::revision(&next, "fixture").unwrap().version,
+            prior.version + 1
+        );
+        let actual = load(&Store::open(&ledger).unwrap())
+            .unwrap()
+            .summary()
+            .unwrap();
+        assert_eq!(actual.version, prior.version + 1);
+        assert_ne!(actual.head, head);
+    }
+}
