@@ -16,3 +16,5 @@ Planned native, open-source, Linux-first toolkit for headless SSH, scoped elevat
 See [local policy and credential inspection](docs/LOCAL-POLICY.md) for the safety boundaries.
 
 See [owner-local policy and signature verification](docs/LOCAL-STATE-PROOF.md) for new development-only commands.
+
+See [DeviceRegistry and NonceGuard](docs/REGISTRY-NONCE.md) for owner-local enrolled keys and single-use challenge verification; no authentication or authorization.

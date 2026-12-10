@@ -4,6 +4,7 @@ pub mod credential;
 pub mod local;
 pub mod policy;
 pub mod proof;
+pub mod registry;
 
 pub const INPUT_LIMIT: usize = 65_536;
 pub const CHECKS: [&str; 5] = [

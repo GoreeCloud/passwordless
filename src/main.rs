@@ -1,10 +1,10 @@
 #![forbid(unsafe_code)]
 use gc_passwordless::{
-    assess, bounded_input, credential, local, migration_status, policy, proof, CHECKS,
+    assess, bounded_input, credential, local, migration_status, policy, proof, registry, CHECKS,
 };
 use std::{env, fs, io, process::ExitCode};
 
-const HELP: &str = "GoreeCloud Passwordless — read-only development foundation\n\nUsage: gc-passwordless [--json] <status|doctor|capabilities|audit ssh-config|migrate --dry-run|policy default|policy check|device inspect|cert inspect|policy save DIR|policy show DIR|proof challenge|proof verify>\n       gc-passwordless --help | --version\n\nAudit and migration read an untrusted normalized sshd -T transcript from stdin.\nPolicy check and public credential inspection also read explicit stdin.\nPolicy save writes only an explicit owner-local policy store. No host changes, credential issuance, authentication or authorization.\n";
+const HELP: &str = "GoreeCloud Passwordless — owner-local development foundation\n\nUsage: gc-passwordless [--json] <status|doctor|capabilities|audit ssh-config|migrate --dry-run|policy default|policy check|device inspect|cert inspect|policy save DIR|policy show DIR|proof challenge|proof verify|device enroll DIR|device status DIR ID|device revoke DIR ID|nonce issue DIR ID SESSION TTL|nonce verify DIR ID SESSION>\n       gc-passwordless --help | --version\n\nAudit and migration read an untrusted normalized sshd -T transcript from stdin.\nPolicy check and public credential inspection also read explicit stdin.\nPolicy save and registry operations write only explicit owner-local stores. No host changes, credential issuance, authentication or authorization.\n";
 
 fn presence(path: &str) -> &'static str {
     match fs::symlink_metadata(path) {
@@ -14,6 +14,17 @@ fn presence(path: &str) -> &'static str {
     }
 }
 
+fn registry_error(e: registry::Error, json: bool) -> u8 {
+    if json {
+        println!(
+            r#"{{"schema":1,"status":"{}","authorized":false}}"#,
+            e.label()
+        );
+    } else {
+        eprintln!("Registry operation rejected: {}", e.label());
+    }
+    2
+}
 fn run() -> Result<(), u8> {
     let mut args: Vec<String> = env::args_os()
         .skip(1)
@@ -52,11 +63,11 @@ fn run() -> Result<(), u8> {
         ["capabilities"] => {
             if json {
                 println!(
-                    r#"{{"schema":1,"implemented":["status","doctor","capabilities","audit ssh-config","migrate --dry-run","policy default","policy check","device inspect","cert inspect","policy save DIR","policy show DIR","proof challenge","proof verify"],"credential_issuance":false,"host_mutation":false}}"#
+                    r#"{{"schema":1,"implemented":["status","doctor","capabilities","audit ssh-config","migrate --dry-run","policy default","policy check","device inspect","cert inspect","policy save DIR","policy show DIR","proof challenge","proof verify","device enroll DIR","device status DIR ID","device revoke DIR ID","nonce issue DIR ID SESSION TTL","nonce verify DIR ID SESSION"],"credential_issuance":false,"host_mutation":false}}"#
                 );
             } else {
                 println!(
-                    "status, doctor, capabilities, audit ssh-config, migrate --dry-run, policy default, policy check, device inspect, cert inspect, policy save DIR, policy show DIR, proof challenge, proof verify"
+                    "status, doctor, capabilities, audit ssh-config, migrate --dry-run, policy default, policy check, device inspect, cert inspect, policy save DIR, policy show DIR, proof challenge, proof verify, device enroll/status/revoke, nonce issue/verify"
                 );
             }
         }
@@ -87,6 +98,69 @@ fn run() -> Result<(), u8> {
                 println!(
                     "Presence is not evidence of usability, identity, trust or configuration."
                 );
+            }
+        }
+        ["device", "enroll", dir] => {
+            let input = bounded_input(io::stdin().lock()).map_err(|_| {
+                eprintln!("Registry input rejected.");
+                2
+            })?;
+            let id = registry::enroll(std::path::Path::new(dir), &input)
+                .map_err(|e| registry_error(e, json))?;
+            if json {
+                println!(
+                    r#"{{"schema":1,"status":"registered_local_key","device_id":"{id}","identity_verified":false,"authorized":false}}"#
+                );
+            } else {
+                println!("{id}");
+            }
+        }
+        ["device", "status", dir, id] => {
+            let (status, active) = registry::status(std::path::Path::new(dir), id)
+                .map_err(|e| registry_error(e, json))?;
+            if json {
+                println!(
+                    r#"{{"schema":1,"status":"{status}","challenge_record_present":{active},"identity_verified":false,"authorized":false}}"#
+                );
+            } else {
+                println!("{status}; challenge record present: {active}");
+            }
+        }
+        ["device", "revoke", dir, id] => {
+            registry::revoke(std::path::Path::new(dir), id).map_err(|e| registry_error(e, json))?;
+            if json {
+                println!(r#"{{"schema":1,"status":"revoked_local_key","authorized":false}}"#);
+            } else {
+                println!("Local key revoked.");
+            }
+        }
+        ["nonce", "issue", dir, id, session, ttl] => {
+            let ttl = ttl
+                .parse::<u64>()
+                .map_err(|_| registry_error(registry::Error::Input, json))?;
+            let nonce = registry::issue(std::path::Path::new(dir), id, session, ttl)
+                .map_err(|e| registry_error(e, json))?;
+            if json {
+                println!(
+                    r#"{{"schema":1,"status":"challenge_issued","challenge":"{nonce}","ttl_seconds":{ttl},"namespace":"goreecloud-passwordless-nonce-v1","message_format":"device_id_session_nonce_v1","session_authenticated":false,"authorized":false}}"#
+                );
+            } else {
+                println!("{nonce}");
+            }
+        }
+        ["nonce", "verify", dir, id, session] => {
+            let input = bounded_input(io::stdin().lock()).map_err(|_| {
+                eprintln!("Signature input rejected.");
+                2
+            })?;
+            registry::verify(std::path::Path::new(dir), id, session, &input)
+                .map_err(|e| registry_error(e, json))?;
+            if json {
+                println!(
+                    r#"{{"schema":1,"status":"local_challenge_signature_verified","single_use_consumed":true,"identity_verified":false,"session_authenticated":false,"authorized":false}}"#
+                );
+            } else {
+                println!("Local challenge signature verified and consumed; no identity or access authorization.");
             }
         }
         ["policy", "save", dir] | ["policy", "show", dir] => {
