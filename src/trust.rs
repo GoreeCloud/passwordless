@@ -544,3 +544,16 @@ fn verify_inner(
     }
     Ok(())
 }
+
+pub(crate) fn diagnostic_record(s: &Store, n: &str) -> bool {
+    match n {
+        ANCHOR => load_anchor(s).is_ok(),
+        KRL => (|| {
+            let bytes = s.read_bytes(KRL, KRL_LIMIT).map_err(store)?;
+            validate_krl(&bytes, &Scratch::new()?)?;
+            Ok::<(), Error>(())
+        })()
+        .is_ok(),
+        _ => false,
+    }
+}

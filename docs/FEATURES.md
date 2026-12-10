@@ -21,3 +21,5 @@ TrustSync development subset: snapshot digest/version inspection and create-only
 TrustAuthority development subset: local active revision record, additive revocation activation and authority-bound managed single-use certificate verification; no production authorization or global freshness.
 
 PolicyVault development subset: 64-revision local history, opaque revision tokens, tighten-only updates, shared policy-store lock and PassSigner compatibility. No production policy enforcement or distributed authority.
+
+RecoveryGuard development subset: bounded redacted inspection of policy, registry, authority and trust stores, marker/stage evidence and observed inventory-change detection; no automatic repair or recovery authorization.

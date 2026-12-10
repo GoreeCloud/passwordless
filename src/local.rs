@@ -110,6 +110,12 @@ impl Store {
     pub(crate) fn sync(&self) -> io::Result<()> {
         self.dir.sync_all()
     }
+    pub(crate) fn entry_metadata(&self, name: &std::ffi::OsStr) -> io::Result<fs::Metadata> {
+        fs::symlink_metadata(self.path.join(name))
+    }
+    pub(crate) fn uid_for_inspection(&self) -> u32 {
+        self.uid
+    }
     pub(crate) fn entries(&self) -> io::Result<fs::ReadDir> {
         fs::read_dir(&self.path)
     }

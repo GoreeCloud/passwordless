@@ -572,3 +572,7 @@ fn verify_inner(
         Ok(())
     })
 }
+
+pub(crate) fn diagnostic_record(s: &Store, n: &str) -> bool {
+    s.read(n).ok().is_some_and(|v| Record::decode(&v).is_ok())
+}

@@ -852,3 +852,30 @@ fn authority_concurrent_advance_and_interruption() {
     assert_eq!(cli(&["authority", "status", auth.path()], b"").0, 2);
     assert!(lock.exists());
 }
+
+#[test]
+fn recovery_trust_and_authority_readonly() {
+    let (snap, _k, _ca, _user) = empty_setup();
+    let auth = Temp::new();
+    auth_init(&auth, &snap);
+    for (kind, d, valid) in [("trust", &snap, 2), ("authority", &auth, 1)] {
+        let (c, o) = cli(&["--json", "recover", "inspect", kind, d.path()], b"");
+        assert_eq!(c, 0, "{o}");
+        assert!(o.contains(&format!("\"valid\":{valid}")));
+        let marker = d.0.join(if kind == "trust" {
+            ".trust-successor-pending"
+        } else {
+            ".authority-lock"
+        });
+        fs::write(&marker, b"synthetic-interruption").unwrap();
+        fs::set_permissions(&marker, fs::Permissions::from_mode(0o600)).unwrap();
+        let (c, o) = cli(&["--json", "recover", "inspect", kind, d.path()], b"");
+        assert_eq!(c, 2);
+        assert!(
+            o.contains("operation_present_or_interrupted")
+                && o.contains(&format!("\"valid\":{valid}"))
+        );
+        assert_eq!(fs::read(&marker).unwrap(), b"synthetic-interruption");
+        assert_eq!(fs::read_dir(&d.0).unwrap().count(), valid + 1);
+    }
+}
