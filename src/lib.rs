@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 use std::io::{self, Read};
+pub mod credential;
+pub mod policy;
 
 pub const INPUT_LIMIT: usize = 65_536;
 pub const CHECKS: [&str; 5] = [
