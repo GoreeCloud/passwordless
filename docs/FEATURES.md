@@ -13,3 +13,5 @@ TrustAnchor and CertGuard: create-only owner-selected CA and KRL snapshots, rest
 PassSSH development subset: strict client profile generator and real isolated OpenSSH certificate login regression fixture. No production connection or signing service.
 
 PassSigner development subset: fresh disposable CA per invocation, explicit public-key input, stored policy TTL ceiling and restricted certificate output; tested with isolated SSH and CertGuard. No production issuer or authorization.
+
+CertFlow development subset: single-use certificate challenge, registered subject and exact CA/KRL snapshot binding, separate signature namespace and same-boot expiry; no production authorization.

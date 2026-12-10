@@ -278,10 +278,86 @@ pub(crate) fn cert_profile(text: &str, p: &str) -> Result<(i64, i64), Error> {
     }
     Ok((start, end))
 }
+pub(crate) const FLOW_NAMESPACE: &str = "goreecloud-passwordless-certflow-v1";
+fn snapshot_id(p: &str, key: &str, krl: &[u8]) -> Result<String, Error> {
+    let mut data = format!("goreecloud-passwordless-trust-v1\n{p}\n{key}").into_bytes();
+    data.extend_from_slice(krl);
+    let output = run(command("/usr/bin/sha256sum"), &data)?;
+    let value = output.strip_suffix("  -\n").ok_or(Error::Store)?;
+    if !challenge(value) {
+        return Err(Error::Store);
+    }
+    Ok(value.into())
+}
+pub(crate) fn snapshot(path: &Path, p: &str) -> Result<String, Error> {
+    let s = Store::open(path).map_err(store)?;
+    inventory(&s)?;
+    let (expected, key) = load_anchor(&s)?;
+    if expected != p {
+        return Err(Error::Rejected);
+    }
+    let krl = s.read_bytes(KRL, KRL_LIMIT).map_err(store)?;
+    validate_krl(&krl, &Scratch::new()?)?;
+    snapshot_id(&expected, &key, &krl)
+}
+fn fingerprint(key: &str) -> Result<String, Error> {
+    let mut c = command("/usr/bin/ssh-keygen");
+    c.args(["-l", "-E", "sha256", "-f", "/dev/stdin"]);
+    let out = run(c, key.as_bytes())?;
+    let mut parts = out.split_ascii_whitespace();
+    if parts.next() != Some("256") {
+        return Err(Error::Profile);
+    }
+    let f = parts.next().ok_or(Error::Profile)?;
+    if !f.strip_prefix("SHA256:").is_some_and(|v| {
+        v.len() == 43
+            && v.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/'))
+    }) {
+        return Err(Error::Profile);
+    }
+    Ok(f.into())
+}
+pub(crate) struct FlowBinding<'a> {
+    pub snapshot: &'a str,
+    pub subject: &'a str,
+    pub message: &'a str,
+}
 pub fn verify(path: &Path, p: &str, nonce: &str, sig: &str) -> Result<(), Error> {
     if !principal(p) || !challenge(nonce) {
         return Err(Error::Input);
     }
+    verify_inner(
+        path,
+        p,
+        &format!("principal={p}\nchallenge={nonce}\n"),
+        sig,
+        None,
+    )
+}
+pub(crate) fn verify_flow(
+    path: &Path,
+    p: &str,
+    sig: &str,
+    binding: FlowBinding<'_>,
+) -> Result<(), Error> {
+    verify_inner(path, p, binding.message, sig, Some(&binding))
+}
+fn verify_inner(
+    path: &Path,
+    p: &str,
+    message: &str,
+    sig: &str,
+    binding: Option<&FlowBinding<'_>>,
+) -> Result<(), Error> {
+    if !principal(p) {
+        return Err(Error::Input);
+    }
+    let namespace = if binding.is_some() {
+        FLOW_NAMESPACE
+    } else {
+        NAMESPACE
+    };
     proof::validate_signature(sig).map_err(|_| Error::Input)?;
     let s = Store::open(path).map_err(store)?;
     inventory(&s)?;
@@ -290,27 +366,31 @@ pub fn verify(path: &Path, p: &str, nonce: &str, sig: &str) -> Result<(), Error>
         return Err(Error::Rejected);
     }
     let krl = s.read_bytes(KRL, KRL_LIMIT).map_err(store)?;
+    if let Some(b) = binding {
+        if snapshot_id(&expected, &key, &krl)? != b.snapshot {
+            return Err(Error::Rejected);
+        }
+    }
     let scratch = Scratch::new()?;
     let revocations = validate_krl(&krl, &scratch)?;
     let allowed = scratch.write(
         "allowed",
-        format!("{p} cert-authority,namespaces=\"{NAMESPACE}\" {key}").as_bytes(),
+        format!("{p} cert-authority,namespaces=\"{namespace}\" {key}").as_bytes(),
     )?;
     let signature = scratch.write("signature", sig.as_bytes())?;
     let mut c = command("/usr/bin/ssh-keygen");
     c.args(["-Y", "verify", "-O", "print-pubkey", "-f"])
         .arg(allowed)
-        .args(["-I", p, "-n", NAMESPACE, "-s"])
+        .args(["-I", p, "-n", namespace, "-s"])
         .arg(signature)
         .arg("-r")
         .arg(revocations);
-    let message = format!("principal={p}\nchallenge={nonce}\n");
     let result = run(c, message.as_bytes())?;
     let mut l = result.lines();
     let good = l.next().ok_or(Error::Rejected)?;
     let cert = l.next().ok_or(Error::Rejected)?;
     if !good.starts_with(&format!(
-        "Good \"{NAMESPACE}\" signature for {p} with ED25519-CERT key SHA256:"
+        "Good \"{namespace}\" signature for {p} with ED25519-CERT key SHA256:"
     )) || l.next().is_some()
     {
         return Err(Error::Profile);
@@ -324,6 +404,13 @@ pub fn verify(path: &Path, p: &str, nonce: &str, sig: &str) -> Result<(), Error>
     c.args(["-L", "-f", "/dev/stdin"]);
     let report = run(c, cert.as_bytes())?;
     let (start, end) = cert_profile(&report, p)?;
+    if let Some(b) = binding {
+        let expected = fingerprint(&format!("{}\n", b.subject))?;
+        let actual = fingerprint(&cert)?;
+        if expected != actual {
+            return Err(Error::Rejected);
+        }
+    }
     // Verify snapshot still present and exact, not a freshness claim.
     inventory(&s)?;
     if load_anchor(&s)? != (expected, key) || s.read_bytes(KRL, KRL_LIMIT).map_err(store)? != krl {
