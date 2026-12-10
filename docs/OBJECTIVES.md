@@ -1,0 +1,3 @@
+# Objectives
+
+I will remove routine password entry without removing authentication or authorization; preserve independent identity, signer and enforcement boundaries; keep headless servers free of GUI requirements; support standalone and managed deployments, hardware-backed trust, scoped temporary credentials, verified server identity, bounded offline access and safe rollback. I will reuse qualified upstream protocols, measure usability and reliability, and test revocation, outages, loss, privilege escalation and recovery in isolated environments. Optional AI remains advisory; no approval or key access. No production change or release claim is authorized by this plan.

@@ -1,0 +1,3 @@
+# Features
+
+Documentation baseline only. No runtime feature verified. Planned modules: PassSSH, PassSudo, PassLogin, PassDevice, PassCert, PassAgent, PassService, PassBoot, PassGit, PassAPI, PassTrust, PassApprove, PassAudit, PassRecover, PassDoctor and PassMigrate. Signature capabilities: PassFlow, TouchApprove, TrustMesh, Ephemeral Access, SafeSwitch, OfflineTrust, CredentialRadar and CommandLock. Planned CLI gc-passwordless (gcpw), daemon gc-passwordlessd, local or centrally managed access, REST/OpenAPI and scoped MCP. WebAuthn/FIDO2, OpenSSH certificates, PAM, OIDC, mTLS and SPIFFE are candidates subject to qualification. No anonymous privileged access, no broad passwordless sudo, no automatic lockout-prone migration.
