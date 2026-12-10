@@ -259,3 +259,31 @@ fn observe_error(e: authority::Error) -> Error {
 pub(crate) fn diagnostic_record(s: &Store) -> bool {
     load(s).is_ok()
 }
+
+// Preserve ledger-before-authority lock order; verify exact active observation.
+pub(crate) fn observe_current<T>(
+    path: &Path,
+    auth: &Path,
+    snap: &Path,
+    expected: &str,
+    op: impl FnOnce(&authority::State, &Summary) -> T,
+) -> Result<T, Error> {
+    if !hex(expected) {
+        return Err(Error::Input);
+    }
+    locked(path, |s| {
+        let l = load(s)?;
+        let summary = l.summary()?;
+        let last = l.entries.last().ok_or(Error::Store)?;
+        if summary.head != expected {
+            return Err(Error::Conflict);
+        }
+        authority::observe(auth, snap, |a| {
+            if a.id != l.id || a.version != last.version || a.digest != last.snapshot {
+                return Err(Error::Conflict);
+            }
+            Ok(op(a, &summary))
+        })
+        .map_err(observe_error)?
+    })
+}

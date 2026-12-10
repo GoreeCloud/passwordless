@@ -27,3 +27,5 @@ RecoveryGuard development subset: bounded redacted inspection of policy, registr
 RecoveryGuard also supports private exact-content receipts and read-only comparison; indeterminate registry inventory operations retain their lock marker.
 
 TrustLedger development subset: bounded local hash-linked authority observations, expected-head conflict detection, exact-next-version checks and RecoveryGuard ledger inspection/receipts; no signed or automatic history.
+
+TrustFresh development subset: explicit public signing-key digest, canonical time-bounded checkpoint, current authority/ledger match and external SSHSIG verification; no nonce consumption, global freshness or authorization.

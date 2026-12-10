@@ -1155,3 +1155,282 @@ fn ledger_concurrent_append_and_recovery() {
     assert!(o.contains("operation_present_or_interrupted"));
     assert!(lock.exists());
 }
+
+fn fresh_pin(k: &Path) -> String {
+    let (c, o) = cli(
+        &["fresh", "key-id"],
+        &fs::read(k.with_extension("pub")).unwrap(),
+    );
+    assert_eq!(c, 0, "{o}");
+    o.trim_end().into()
+}
+fn fresh_payload(k: &Path, m: &str, ns: &str) -> Vec<u8> {
+    let mut p = Command::new("/usr/bin/ssh-keygen")
+        .args(["-Y", "sign", "-f"])
+        .arg(k)
+        .args(["-n", ns])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    p.stdin.take().unwrap().write_all(m.as_bytes()).unwrap();
+    let o = p.wait_with_output().unwrap();
+    assert!(o.status.success());
+    let mut out = fs::read(k.with_extension("pub")).unwrap();
+    out.extend_from_slice(m.as_bytes());
+    out.extend_from_slice(&o.stdout);
+    out
+}
+const FRESH_NS: &str = "goreecloud-passwordless-trustfresh-v1";
+fn fresh_prepare(l: &Temp, a: &Temp, s: &Temp, h: &str, n: &str, ttl: &str) -> (i32, String) {
+    cli(
+        &["fresh", "prepare", l.path(), a.path(), s.path(), h, n, ttl],
+        b"",
+    )
+}
+fn fresh_verify(
+    l: &Temp,
+    a: &Temp,
+    s: &Temp,
+    h: &str,
+    n: &str,
+    pin: &str,
+    payload: &[u8],
+) -> (i32, String) {
+    cli(
+        &[
+            "--json",
+            "fresh",
+            "verify",
+            l.path(),
+            a.path(),
+            s.path(),
+            h,
+            n,
+            pin,
+        ],
+        payload,
+    )
+}
+#[test]
+fn fresh_signed_checkpoint_pinned_key_and_context() {
+    let (snap, k, _ca, _user) = empty_setup();
+    let auth = Temp::new();
+    let ledger = Temp::new();
+    let signer = k.key("checkpoint-signer");
+    let other = k.key("other-signer");
+    auth_init(&auth, &snap);
+    let head = ledger_init(&ledger, &auth, &snap);
+    let nonce = "a".repeat(64);
+    let (c, m) = fresh_prepare(&ledger, &auth, &snap, &head, &nonce, "120");
+    assert_eq!(c, 0, "{m}");
+    let pin = fresh_pin(&signer);
+    assert_ne!(pin, fresh_pin(&other));
+    let payload = fresh_payload(&signer, &m, FRESH_NS);
+    let (c, o) = fresh_verify(&ledger, &auth, &snap, &head, &nonce, &pin, &payload);
+    assert_eq!(c, 0, "{o}");
+    assert!(
+        o.contains("\"time_window_verified\":true")
+            && o.contains("\"authorized\":false")
+            && o.contains("\"nonce_consumed\":false")
+    );
+    // A signed checkpoint is not single-use; a caller must manage nonce freshness.
+    assert_eq!(
+        fresh_verify(&ledger, &auth, &snap, &head, &nonce, &pin, &payload).0,
+        0
+    );
+    assert_eq!(
+        fresh_verify(
+            &ledger,
+            &auth,
+            &snap,
+            &head,
+            &nonce,
+            &fresh_pin(&other),
+            &payload
+        )
+        .0,
+        2
+    );
+    assert_eq!(
+        fresh_verify(
+            &ledger,
+            &auth,
+            &snap,
+            &head,
+            &"b".repeat(64),
+            &pin,
+            &payload
+        )
+        .0,
+        2
+    );
+    assert_eq!(
+        fresh_verify(
+            &ledger,
+            &auth,
+            &snap,
+            &head,
+            &nonce,
+            &pin,
+            &fresh_payload(&other, &m, FRESH_NS)
+        )
+        .0,
+        2
+    );
+    assert_eq!(
+        fresh_verify(
+            &ledger,
+            &auth,
+            &snap,
+            &head,
+            &nonce,
+            &pin,
+            &fresh_payload(&signer, &m, "wrong-namespace")
+        )
+        .0,
+        2
+    );
+}
+#[test]
+fn fresh_time_limits_and_altered_signed_message() {
+    let (snap, k, _ca, _user) = empty_setup();
+    let auth = Temp::new();
+    let ledger = Temp::new();
+    let signer = k.key("checkpoint-signer");
+    auth_init(&auth, &snap);
+    let head = ledger_init(&ledger, &auth, &snap);
+    let nonce = "c".repeat(64);
+    let pin = fresh_pin(&signer);
+    for ttl in ["0", "301"] {
+        assert_eq!(
+            fresh_prepare(&ledger, &auth, &snap, &head, &nonce, ttl).0,
+            2
+        );
+    }
+    let (c, m) = fresh_prepare(&ledger, &auth, &snap, &head, &nonce, "120");
+    assert_eq!(c, 0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let set_time = |issued: u64, expires: u64| {
+        let mut l = m.lines().take(6).collect::<Vec<_>>().join("\n");
+        l.push_str(&format!("\nissued={issued}\nexpires={expires}\n"));
+        l
+    };
+    for msg in [
+        set_time(now - 300, now - 1),
+        set_time(now + 120, now + 180),
+        set_time(now, now + 301),
+        set_time(now, now),
+        set_time(now, now - 1),
+    ] {
+        let (c, o) = fresh_verify(
+            &ledger,
+            &auth,
+            &snap,
+            &head,
+            &nonce,
+            &pin,
+            &fresh_payload(&signer, &msg, FRESH_NS),
+        );
+        assert_eq!(c, 2, "{o}");
+        assert!(o.contains("checkpoint_time_rejected"));
+    }
+    let mut payload = fresh_payload(&signer, &m, FRESH_NS);
+    let pos = payload.iter().position(|&b| b == b'\n').unwrap() + 1;
+    payload[pos] = b'X';
+    assert_eq!(
+        fresh_verify(&ledger, &auth, &snap, &head, &nonce, &pin, &payload).0,
+        2
+    );
+    assert_eq!(cli(&["fresh", "key-id"], &fs::read(&signer).unwrap()).0, 2);
+}
+#[test]
+fn fresh_rejects_stale_authority_and_ledger() {
+    let (old, k, _ca, _user) = empty_setup();
+    let auth = Temp::new();
+    let ledger = Temp::new();
+    let next = Temp::new();
+    let signer = k.key("checkpoint-signer");
+    let other = k.key("revoked");
+    let (_, d, _) = auth_init(&auth, &old);
+    let head = ledger_init(&ledger, &auth, &old);
+    let nonce = "d".repeat(64);
+    let pin = fresh_pin(&signer);
+    let (c, m) = fresh_prepare(&ledger, &auth, &old, &head, &nonce, "120");
+    assert_eq!(c, 0);
+    let payload = fresh_payload(&signer, &m, FRESH_NS);
+    assert_eq!(auth_revoke(&auth, &old, &next, &d, &other).0, 0);
+    assert_eq!(
+        fresh_verify(&ledger, &auth, &old, &head, &nonce, &pin, &payload).0,
+        2
+    );
+    assert_eq!(
+        fresh_prepare(&ledger, &auth, &next, &head, &nonce, "120").0,
+        2
+    );
+    assert_eq!(
+        cli(
+            &[
+                "ledger",
+                "append",
+                ledger.path(),
+                auth.path(),
+                next.path(),
+                &head
+            ],
+            b""
+        )
+        .0,
+        0
+    );
+    let (new, _, _) = ledger_head(&ledger);
+    assert_eq!(
+        fresh_verify(&ledger, &auth, &next, &new, &nonce, &pin, &payload).0,
+        2
+    );
+    let (c, m2) = fresh_prepare(&ledger, &auth, &next, &new, &nonce, "120");
+    assert_eq!(c, 0);
+    assert_eq!(
+        fresh_verify(
+            &ledger,
+            &auth,
+            &next,
+            &new,
+            &nonce,
+            &pin,
+            &fresh_payload(&signer, &m2, FRESH_NS)
+        )
+        .0,
+        0
+    );
+}
+#[test]
+fn fresh_unsafe_or_interrupted_store_refused() {
+    let (snap, k, _ca, _user) = empty_setup();
+    let auth = Temp::new();
+    let ledger = Temp::new();
+    let signer = k.key("checkpoint-signer");
+    auth_init(&auth, &snap);
+    let head = ledger_init(&ledger, &auth, &snap);
+    let nonce = "e".repeat(64);
+    let pin = fresh_pin(&signer);
+    let (c, m) = fresh_prepare(&ledger, &auth, &snap, &head, &nonce, "120");
+    assert_eq!(c, 0);
+    let payload = fresh_payload(&signer, &m, FRESH_NS);
+    let lock = auth.0.join(".authority-lock");
+    fs::write(&lock, b"interrupted").unwrap();
+    fs::set_permissions(&lock, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(
+        fresh_verify(&ledger, &auth, &snap, &head, &nonce, &pin, &payload).0,
+        2
+    );
+    assert_eq!(fs::read(&lock).unwrap(), b"interrupted");
+    assert_eq!(
+        fresh_prepare(&ledger, &auth, &snap, &head, &nonce, "120").0,
+        2
+    );
+}

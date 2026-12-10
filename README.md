@@ -38,3 +38,5 @@ See [RecoveryGuard](docs/RECOVERYGUARD.md) for bounded read-only inspection of l
 RecoveryGuard supports exact-content SHA-256 receipts and comparison for quiescent local stores; these are not freshness or rollback proofs.
 
 See [TrustLedger](docs/TRUSTLEDGER.md) for hash-linked observations of the active local trust authority and independent head comparison.
+
+See [TrustFresh](docs/TRUSTFRESH.md) for signed time-bounded local checkpoint verification.
