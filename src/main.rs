@@ -1,12 +1,12 @@
 #![forbid(unsafe_code)]
-use gc_passwordless::signer;
 use gc_passwordless::{
     assess, bounded_input, credential, local, migration_status, policy, proof, registry,
     ssh_profile, trust, CHECKS,
 };
+use gc_passwordless::{authority, signer};
 use std::{env, fs, io, process::ExitCode};
 
-const HELP: &str = "GoreeCloud Passwordless — owner-local development foundation\n\nUsage: gc-passwordless [--json] <status|doctor|capabilities|audit ssh-config|migrate --dry-run|policy default|policy check|device inspect|cert inspect|policy save DIR|policy show DIR|proof challenge|proof verify|device enroll DIR|device status DIR ID|device revoke DIR ID|nonce issue DIR ID SESSION TTL|nonce verify DIR ID SESSION|trust anchor DIR PRINCIPAL|trust krl DIR|trust status DIR|cert verify DIR PRINCIPAL CHALLENGE|ssh profile|signer fixture POLICY_DIR PRINCIPAL TTL|certflow issue REG TRUST ID SESSION PRINCIPAL TTL|certflow verify REG TRUST ID SESSION PRINCIPAL|trust revision DIR PRINCIPAL|trust successor OLD NEW PRINCIPAL EXPECTED_DIGEST>\n       gc-passwordless --help | --version\n\nAudit and migration read an untrusted normalized sshd -T transcript from stdin.\nPolicy check and public credential inspection also read explicit stdin.\nPolicy save and registry operations write only explicit owner-local stores. No host changes, production credential issuance, authentication or authorization. Signer fixture creates disposable CA certificates only.\n";
+const HELP: &str = "GoreeCloud Passwordless — owner-local development foundation\n\nUsage: gc-passwordless [--json] <status|doctor|capabilities|audit ssh-config|migrate --dry-run|policy default|policy check|device inspect|cert inspect|policy save DIR|policy show DIR|proof challenge|proof verify|device enroll DIR|device status DIR ID|device revoke DIR ID|nonce issue DIR ID SESSION TTL|nonce verify DIR ID SESSION|trust anchor DIR PRINCIPAL|trust krl DIR|trust status DIR|cert verify DIR PRINCIPAL CHALLENGE|ssh profile|signer fixture POLICY_DIR PRINCIPAL TTL|certflow issue REG TRUST ID SESSION PRINCIPAL TTL|certflow verify REG TRUST ID SESSION PRINCIPAL|trust revision DIR PRINCIPAL|trust successor OLD NEW PRINCIPAL EXPECTED_DIGEST|authority init DIR SNAP PRINCIPAL DIGEST|authority status DIR|authority revoke DIR OLD NEW DIGEST|authority issue DIR REG SNAP ID SESSION TTL|authority verify DIR REG SNAP ID SESSION>\n       gc-passwordless --help | --version\n\nAudit and migration read an untrusted normalized sshd -T transcript from stdin.\nPolicy check and public credential inspection also read explicit stdin.\nPolicy save and registry operations write only explicit owner-local stores. No host changes, production credential issuance, authentication or authorization. Signer fixture creates disposable CA certificates only.\n";
 
 fn presence(path: &str) -> &'static str {
     match fs::symlink_metadata(path) {
@@ -37,6 +37,27 @@ fn trust_error(e: trust::Error, json: bool) -> u8 {
         eprintln!("Trust operation rejected: {}", e.label());
     }
     2
+}
+fn authority_error(e: authority::Error, json: bool) -> u8 {
+    if json {
+        println!(
+            r#"{{"schema":1,"status":"{}","authorized":false}}"#,
+            e.label()
+        );
+    } else {
+        eprintln!("Authority operation rejected: {}", e.label());
+    }
+    2
+}
+fn authority_output(r: authority::State, json: bool) {
+    if json {
+        println!(
+            r#"{{"schema":1,"status":"local_authority_record","authority_id":"{}","digest":"{}","krl_version":{},"freshness_verified":false,"authorized":false}}"#,
+            r.id, r.digest, r.version
+        );
+    } else {
+        println!("{}\n{}\n{}", r.id, r.digest, r.version);
+    }
 }
 fn run() -> Result<(), u8> {
     let mut args: Vec<String> = env::args_os()
@@ -76,12 +97,83 @@ fn run() -> Result<(), u8> {
         ["capabilities"] => {
             if json {
                 println!(
-                    r#"{{"schema":1,"implemented":["status","doctor","capabilities","audit ssh-config","migrate --dry-run","policy default","policy check","device inspect","cert inspect","policy save DIR","policy show DIR","proof challenge","proof verify","device enroll DIR","device status DIR ID","device revoke DIR ID","nonce issue DIR ID SESSION TTL","nonce verify DIR ID SESSION","trust anchor DIR PRINCIPAL","trust krl DIR","trust status DIR","cert verify DIR PRINCIPAL CHALLENGE","ssh profile","signer fixture POLICY_DIR PRINCIPAL TTL","certflow issue REG TRUST ID SESSION PRINCIPAL TTL","certflow verify REG TRUST ID SESSION PRINCIPAL","trust revision DIR PRINCIPAL","trust successor OLD NEW PRINCIPAL EXPECTED_DIGEST"],"credential_issuance":false,"fixture_certificate_issuance":true,"host_mutation":false}}"#
+                    r#"{{"schema":1,"implemented":["status","doctor","capabilities","audit ssh-config","migrate --dry-run","policy default","policy check","device inspect","cert inspect","policy save DIR","policy show DIR","proof challenge","proof verify","device enroll DIR","device status DIR ID","device revoke DIR ID","nonce issue DIR ID SESSION TTL","nonce verify DIR ID SESSION","trust anchor DIR PRINCIPAL","trust krl DIR","trust status DIR","cert verify DIR PRINCIPAL CHALLENGE","ssh profile","signer fixture POLICY_DIR PRINCIPAL TTL","certflow issue REG TRUST ID SESSION PRINCIPAL TTL","certflow verify REG TRUST ID SESSION PRINCIPAL","trust revision DIR PRINCIPAL","trust successor OLD NEW PRINCIPAL EXPECTED_DIGEST","authority init DIR SNAP PRINCIPAL DIGEST","authority status DIR","authority revoke DIR OLD NEW DIGEST","authority issue DIR REG SNAP ID SESSION TTL","authority verify DIR REG SNAP ID SESSION"],"credential_issuance":false,"fixture_certificate_issuance":true,"host_mutation":false}}"#
                 );
             } else {
                 println!(
-                    "status, doctor, capabilities, audit ssh-config, migrate --dry-run, policy default, policy check, device inspect, cert inspect, policy save DIR, policy show DIR, proof challenge, proof verify, device enroll/status/revoke, nonce issue/verify, trust anchor/krl/status, cert verify, ssh profile, signer fixture, certflow issue/verify, trust revision/successor"
+                    "status, doctor, capabilities, audit ssh-config, migrate --dry-run, policy default, policy check, device inspect, cert inspect, policy save DIR, policy show DIR, proof challenge, proof verify, device enroll/status/revoke, nonce issue/verify, trust anchor/krl/status, cert verify, ssh profile, signer fixture, certflow issue/verify, trust revision/successor, authority init/status/revoke/issue/verify"
                 );
+            }
+        }
+        ["authority", "init", dir, snap, p, digest] => {
+            let r = authority::init(
+                std::path::Path::new(dir),
+                std::path::Path::new(snap),
+                p,
+                digest,
+            )
+            .map_err(|e| authority_error(e, json))?;
+            authority_output(r, json);
+        }
+        ["authority", "status", dir] => {
+            authority_output(
+                authority::status(std::path::Path::new(dir))
+                    .map_err(|e| authority_error(e, json))?,
+                json,
+            );
+        }
+        ["authority", "revoke", dir, old, new, digest] => {
+            let key = bounded_input(io::stdin().lock())
+                .map_err(|_| authority_error(authority::Error::Input, json))?;
+            let r = authority::advance(
+                std::path::Path::new(dir),
+                std::path::Path::new(old),
+                std::path::Path::new(new),
+                digest,
+                &key,
+            )
+            .map_err(|e| authority_error(e, json))?;
+            authority_output(r, json);
+        }
+        ["authority", "issue", dir, reg, snap, id, session, ttl] => {
+            let ttl = ttl
+                .parse::<u64>()
+                .map_err(|_| authority_error(authority::Error::Input, json))?;
+            let (n, d, a) = authority::issue(
+                std::path::Path::new(dir),
+                std::path::Path::new(reg),
+                std::path::Path::new(snap),
+                id,
+                session,
+                ttl,
+            )
+            .map_err(|e| authority_error(e, json))?;
+            if json {
+                println!(
+                    r#"{{"schema":1,"status":"managed_challenge_issued","challenge":"{n}","trust_snapshot":"{d}","authority_id":"{a}","namespace":"goreecloud-passwordless-managed-v1","authorized":false}}"#
+                );
+            } else {
+                println!("{n}\n{d}\n{a}");
+            }
+        }
+        ["authority", "verify", dir, reg, snap, id, session] => {
+            let sig = bounded_input(io::stdin().lock())
+                .map_err(|_| authority_error(authority::Error::Input, json))?;
+            authority::verify(
+                std::path::Path::new(dir),
+                std::path::Path::new(reg),
+                std::path::Path::new(snap),
+                id,
+                session,
+                &sig,
+            )
+            .map_err(|e| authority_error(e, json))?;
+            if json {
+                println!(
+                    r#"{{"schema":1,"status":"managed_local_challenge_verified","single_use_consumed":true,"active_revision_matched":true,"freshness_verified":false,"authorized":false}}"#
+                );
+            } else {
+                println!("Managed local challenge verified; no access authorization.");
             }
         }
         ["certflow", "issue", reg, trust_dir, id, session, p, ttl] => {

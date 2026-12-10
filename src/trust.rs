@@ -437,6 +437,7 @@ pub(crate) struct FlowBinding<'a> {
     pub snapshot: &'a str,
     pub subject: &'a str,
     pub message: &'a str,
+    pub managed: bool,
 }
 pub fn verify(path: &Path, p: &str, nonce: &str, sig: &str) -> Result<(), Error> {
     if !principal(p) || !challenge(nonce) {
@@ -468,7 +469,9 @@ fn verify_inner(
     if !principal(p) {
         return Err(Error::Input);
     }
-    let namespace = if binding.is_some() {
+    let namespace = if binding.is_some_and(|b| b.managed) {
+        "goreecloud-passwordless-managed-v1"
+    } else if binding.is_some() {
         FLOW_NAMESPACE
     } else {
         NAMESPACE

@@ -17,3 +17,5 @@ PassSigner development subset: fresh disposable CA per invocation, explicit publ
 CertFlow development subset: single-use certificate challenge, registered subject and exact CA/KRL snapshot binding, separate signature namespace and same-boot expiry; no production authorization.
 
 TrustSync development subset: snapshot digest/version inspection and create-only additive revocation successors, expected parent digest check, interrupted-stage refusal. No trust freshness or active selection enforcement.
+
+TrustAuthority development subset: local active revision record, additive revocation activation and authority-bound managed single-use certificate verification; no production authorization or global freshness.

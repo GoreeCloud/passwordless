@@ -652,3 +652,203 @@ fn trustsync_certflow_snapshot_switch_and_concurrency() {
         .1
         .contains("challenge_not_active"));
 }
+
+fn auth_init(auth: &Temp, snap: &Temp) -> (String, String, u64) {
+    let (d, v) = revision(snap);
+    let (c, o) = cli(&["authority", "init", auth.path(), snap.path(), P, &d], b"");
+    assert_eq!(c, 0, "{o}");
+    let mut l = o.lines();
+    let id = l.next().unwrap().to_owned();
+    assert_eq!(l.next(), Some(d.as_str()));
+    assert_eq!(l.next().unwrap().parse::<u64>().unwrap(), v);
+    (id, d, v)
+}
+fn auth_issue(auth: &Temp, reg: &Temp, snap: &Temp, id: &str, s: &str) -> (String, String, String) {
+    let (c, o) = cli(
+        &[
+            "authority",
+            "issue",
+            auth.path(),
+            reg.path(),
+            snap.path(),
+            id,
+            s,
+            "120",
+        ],
+        b"",
+    );
+    assert_eq!(c, 0, "{o}");
+    let mut l = o.lines();
+    (
+        l.next().unwrap().into(),
+        l.next().unwrap().into(),
+        l.next().unwrap().into(),
+    )
+}
+fn auth_sign(c: &Path, id: &str, s: &str, n: &str, d: &str, a: &str) -> Vec<u8> {
+    let mut p = Command::new("/usr/bin/ssh-keygen")
+        .args(["-Y", "sign", "-f"])
+        .arg(c)
+        .args(["-n", "goreecloud-passwordless-managed-v1"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    p.stdin
+        .take()
+        .unwrap()
+        .write_all(
+            format!("device={id}\nsession={s}\nnonce={n}\ntrust={d}\nauthority={a}\n").as_bytes(),
+        )
+        .unwrap();
+    let o = p.wait_with_output().unwrap();
+    assert!(o.status.success());
+    o.stdout
+}
+fn auth_verify(
+    auth: &Temp,
+    reg: &Temp,
+    snap: &Temp,
+    id: &str,
+    s: &str,
+    sig: &[u8],
+) -> (i32, String) {
+    cli(
+        &[
+            "--json",
+            "authority",
+            "verify",
+            auth.path(),
+            reg.path(),
+            snap.path(),
+            id,
+            s,
+        ],
+        sig,
+    )
+}
+fn auth_revoke(auth: &Temp, old: &Temp, new: &Temp, d: &str, key: &Path) -> (i32, String) {
+    cli(
+        &[
+            "authority",
+            "revoke",
+            auth.path(),
+            old.path(),
+            new.path(),
+            d,
+        ],
+        &fs::read(key.with_extension("pub")).unwrap(),
+    )
+}
+#[test]
+fn authority_managed_single_use_and_mode_separation() {
+    let (snap, _k, ca, user) = empty_setup();
+    let auth = Temp::new();
+    let alt = Temp::new();
+    let reg = Temp::new();
+    let id = flow_enroll(&reg, &user);
+    let s = "a".repeat(64);
+    let (a, d, _) = auth_init(&auth, &snap);
+    auth_init(&alt, &snap);
+    let c = cert(&ca, &user, Some(P), "-1m:+5m", &[]);
+    let (n, sd, aid) = auth_issue(&auth, &reg, &snap, &id, &s);
+    assert_eq!((sd.as_str(), aid.as_str()), (d.as_str(), a.as_str()));
+    let sig = auth_sign(&c, &id, &s, &n, &d, &a);
+    assert_eq!(flow_verify(&reg, &snap, &id, &s, &sig).0, 2);
+    assert_eq!(auth_verify(&alt, &reg, &snap, &id, &s, &sig).0, 2);
+    let (code, out) = auth_verify(&auth, &reg, &snap, &id, &s, &sig);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("\"authorized\":false"));
+    assert_eq!(auth_verify(&auth, &reg, &snap, &id, &s, &sig).0, 2);
+}
+#[test]
+fn authority_revocation_switch_and_stale_revision() {
+    let (old, k, ca, user) = empty_setup();
+    let auth = Temp::new();
+    let next = Temp::new();
+    let reg = Temp::new();
+    let id = flow_enroll(&reg, &user);
+    let s = "b".repeat(64);
+    let other = k.key("other-revoked");
+    let (a, d, v) = auth_init(&auth, &old);
+    let c = cert(&ca, &user, Some(P), "-1m:+5m", &[]);
+    let (n, _, _) = auth_issue(&auth, &reg, &old, &id, &s);
+    let sig = auth_sign(&c, &id, &s, &n, &d, &a);
+    let (code, o) = auth_revoke(&auth, &old, &next, &d, &other);
+    assert_eq!(code, 0, "{o}");
+    let (d2, v2) = revision(&next);
+    assert_eq!(v2, v + 1);
+    assert_ne!(d, d2);
+    assert_eq!(auth_verify(&auth, &reg, &old, &id, &s, &sig).0, 2);
+    assert_eq!(
+        cli(
+            &[
+                "authority",
+                "issue",
+                auth.path(),
+                reg.path(),
+                old.path(),
+                &id,
+                &s,
+                "120"
+            ],
+            b""
+        )
+        .0,
+        2
+    );
+    assert_eq!(auth_verify(&auth, &reg, &next, &id, &s, &sig).0, 2);
+    let (n, _, _) = auth_issue(&auth, &reg, &next, &id, &s);
+    assert_eq!(
+        auth_verify(
+            &auth,
+            &reg,
+            &next,
+            &id,
+            &s,
+            &auth_sign(&c, &id, &s, &n, &d2, &a)
+        )
+        .0,
+        0
+    );
+    let last = Temp::new();
+    assert_eq!(auth_revoke(&auth, &old, &last, &d, &user).0, 2);
+    assert_eq!(fs::read_dir(&last.0).unwrap().count(), 0);
+    assert_eq!(auth_revoke(&auth, &next, &last, &d2, &user).0, 0);
+    let (n, d3, _) = auth_issue(&auth, &reg, &last, &id, &s);
+    assert_eq!(
+        auth_verify(
+            &auth,
+            &reg,
+            &last,
+            &id,
+            &s,
+            &auth_sign(&c, &id, &s, &n, &d3, &a)
+        )
+        .0,
+        2
+    );
+}
+#[test]
+fn authority_concurrent_advance_and_interruption() {
+    let (old, k, _ca, user) = empty_setup();
+    let auth = Temp::new();
+    let n1 = Temp::new();
+    let n2 = Temp::new();
+    let other = k.key("other");
+    let (_, d, v) = auth_init(&auth, &old);
+    let (x, y) = std::thread::scope(|scope| {
+        let x = scope.spawn(|| auth_revoke(&auth, &old, &n1, &d, &user));
+        let y = scope.spawn(|| auth_revoke(&auth, &old, &n2, &d, &other));
+        (x.join().unwrap(), y.join().unwrap())
+    });
+    assert!(matches!((x.0, y.0), (0, 2) | (2, 0)));
+    let (c, o) = cli(&["authority", "status", auth.path()], b"");
+    assert_eq!(c, 0);
+    assert_eq!(o.lines().last().unwrap().parse::<u64>().unwrap(), v + 1);
+    let lock = auth.0.join(".authority-lock");
+    fs::write(&lock, b"interrupted").unwrap();
+    assert_eq!(cli(&["authority", "status", auth.path()], b"").0, 2);
+    assert!(lock.exists());
+}
