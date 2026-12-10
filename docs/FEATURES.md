@@ -23,3 +23,5 @@ TrustAuthority development subset: local active revision record, additive revoca
 PolicyVault development subset: 64-revision local history, opaque revision tokens, tighten-only updates, shared policy-store lock and PassSigner compatibility. No production policy enforcement or distributed authority.
 
 RecoveryGuard development subset: bounded redacted inspection of policy, registry, authority and trust stores, marker/stage evidence and observed inventory-change detection; no automatic repair or recovery authorization.
+
+RecoveryGuard also supports private exact-content receipts and read-only comparison; indeterminate registry inventory operations retain their lock marker.

@@ -149,7 +149,10 @@ impl Report {
 }
 pub fn inspect(path: &Path, kind: Kind) -> io::Result<Report> {
     let s = Store::open(path)?;
-    let before = scan(&s, kind)?;
+    inspect_store(&s, kind)
+}
+fn inspect_store(s: &Store, kind: Kind) -> io::Result<Report> {
+    let before = scan(s, kind)?;
     let mut r = Report::default();
     for e in &before {
         match e.class {
@@ -176,10 +179,10 @@ pub fn inspect(path: &Path, kind: Kind) -> io::Result<Report> {
             Kind::Policy if n == "policy.conf" => {
                 s.read(n).ok().is_some_and(|v| policy::validate(&v).is_ok())
             }
-            Kind::Policy => policyvault::read(&s).is_ok(),
-            Kind::Registry => registry::diagnostic_record(&s, n),
-            Kind::Authority => authority::diagnostic_record(&s),
-            Kind::Trust => trust::diagnostic_record(&s, n),
+            Kind::Policy => policyvault::read(s).is_ok(),
+            Kind::Registry => registry::diagnostic_record(s, n),
+            Kind::Authority => authority::diagnostic_record(s),
+            Kind::Trust => trust::diagnostic_record(s, n),
         };
         if valid {
             r.valid += 1;
@@ -192,6 +195,57 @@ pub fn inspect(path: &Path, kind: Kind) -> io::Result<Report> {
         Kind::Registry => r.published <= 32,
         Kind::Trust => r.published == 2,
     };
-    r.changed = scan(&s, kind)? != before;
+    r.changed = scan(s, kind)? != before;
     Ok(r)
+}
+
+fn digest(s: &Store, kind: Kind, entries: &[Entry]) -> io::Result<String> {
+    let mut frame = b"goreecloud-passwordless-recovery-receipt-v1\0".to_vec();
+    frame.extend_from_slice(kind.label().as_bytes());
+    frame.push(0);
+    for e in entries {
+        if e.class != Class::Published || !e.safe {
+            return Err(io::Error::other("obstructed store"));
+        }
+        let name = e
+            .name
+            .to_str()
+            .ok_or_else(|| io::Error::other("invalid name"))?;
+        let bytes = s.read_bytes(name, 65536)?;
+        frame.extend_from_slice(&(name.len() as u64).to_be_bytes());
+        frame.extend_from_slice(name.as_bytes());
+        frame.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
+        frame.extend_from_slice(&bytes);
+    }
+    let result = trust::run(trust::command("/usr/bin/sha256sum"), &frame)
+        .map_err(|_| io::Error::other("receipt unavailable"))?;
+    let digest = result
+        .strip_suffix("  -\n")
+        .filter(|v| hex(v))
+        .ok_or_else(|| io::Error::other("invalid digest"))?;
+    Ok(digest.into())
+}
+// Receipt covers exact published names/bytes, not paths or filesystem timestamps.
+// Refuse evidence if the observed store changes or fails existing validation.
+pub fn receipt(path: &Path, kind: Kind) -> io::Result<String> {
+    let s = Store::open(path)?;
+    let before = scan(&s, kind)?;
+    if inspect_store(&s, kind)?.status() != "no_observed_obstruction" || scan(&s, kind)? != before {
+        return Err(io::Error::other("obstructed store"));
+    }
+    let first = digest(&s, kind, &before)?;
+    if scan(&s, kind)? != before {
+        return Err(io::Error::other("changed store"));
+    }
+    let second = digest(&s, kind, &before)?;
+    if first != second || scan(&s, kind)? != before {
+        return Err(io::Error::other("changed store"));
+    }
+    Ok(first)
+}
+pub fn compare(path: &Path, kind: Kind, expected: &str) -> io::Result<bool> {
+    if !hex(expected) {
+        return Err(io::Error::other("invalid receipt"));
+    }
+    Ok(receipt(path, kind)? == expected)
 }

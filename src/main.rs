@@ -6,7 +6,7 @@ use gc_passwordless::{
 use gc_passwordless::{authority, policyvault, recovery, signer};
 use std::{env, fs, io, process::ExitCode};
 
-const HELP: &str = "GoreeCloud Passwordless — owner-local development foundation\n\nUsage: gc-passwordless [--json] <status|doctor|capabilities|audit ssh-config|migrate --dry-run|policy default|policy check|device inspect|cert inspect|policy save DIR|policy show DIR|proof challenge|proof verify|device enroll DIR|device status DIR ID|device revoke DIR ID|nonce issue DIR ID SESSION TTL|nonce verify DIR ID SESSION|trust anchor DIR PRINCIPAL|trust krl DIR|trust status DIR|cert verify DIR PRINCIPAL CHALLENGE|ssh profile|signer fixture POLICY_DIR PRINCIPAL TTL|certflow issue REG TRUST ID SESSION PRINCIPAL TTL|certflow verify REG TRUST ID SESSION PRINCIPAL|trust revision DIR PRINCIPAL|trust successor OLD NEW PRINCIPAL EXPECTED_DIGEST|authority init DIR SNAP PRINCIPAL DIGEST|authority status DIR|authority revoke DIR OLD NEW DIGEST|authority issue DIR REG SNAP ID SESSION TTL|authority verify DIR REG SNAP ID SESSION|vault init DIR|vault status DIR|vault update DIR EXPECTED_REVISION|vault history DIR|recover inspect KIND DIR>\n       gc-passwordless --help | --version\n\nAudit and migration read an untrusted normalized sshd -T transcript from stdin.\nPolicy check and public credential inspection also read explicit stdin.\nPolicy save and registry operations write only explicit owner-local stores. No host changes, production credential issuance, authentication or authorization. Signer fixture creates disposable CA certificates only.\n";
+const HELP: &str = "GoreeCloud Passwordless — owner-local development foundation\n\nUsage: gc-passwordless [--json] <status|doctor|capabilities|audit ssh-config|migrate --dry-run|policy default|policy check|device inspect|cert inspect|policy save DIR|policy show DIR|proof challenge|proof verify|device enroll DIR|device status DIR ID|device revoke DIR ID|nonce issue DIR ID SESSION TTL|nonce verify DIR ID SESSION|trust anchor DIR PRINCIPAL|trust krl DIR|trust status DIR|cert verify DIR PRINCIPAL CHALLENGE|ssh profile|signer fixture POLICY_DIR PRINCIPAL TTL|certflow issue REG TRUST ID SESSION PRINCIPAL TTL|certflow verify REG TRUST ID SESSION PRINCIPAL|trust revision DIR PRINCIPAL|trust successor OLD NEW PRINCIPAL EXPECTED_DIGEST|authority init DIR SNAP PRINCIPAL DIGEST|authority status DIR|authority revoke DIR OLD NEW DIGEST|authority issue DIR REG SNAP ID SESSION TTL|authority verify DIR REG SNAP ID SESSION|vault init DIR|vault status DIR|vault update DIR EXPECTED_REVISION|vault history DIR|recover inspect KIND DIR|recover receipt KIND DIR|recover compare KIND DIR DIGEST>\n       gc-passwordless --help | --version\n\nAudit and migration read an untrusted normalized sshd -T transcript from stdin.\nPolicy check and public credential inspection also read explicit stdin.\nPolicy save and registry operations write only explicit owner-local stores. No host changes, production credential issuance, authentication or authorization. Signer fixture creates disposable CA certificates only.\n";
 
 fn presence(path: &str) -> &'static str {
     match fs::symlink_metadata(path) {
@@ -107,6 +107,53 @@ fn run() -> Result<(), u8> {
     }
     let parts: Vec<&str> = args.iter().map(String::as_str).collect();
     match parts.as_slice() {
+        ["recover", "receipt", kind, dir] | ["recover", "compare", kind, dir, _] => {
+            let result = recovery::Kind::parse(kind).ok_or(()).and_then(|k| {
+                let p = std::path::Path::new(dir);
+                if parts[1] == "receipt" {
+                    recovery::receipt(p, k)
+                        .map(|d| (Some(d), true))
+                        .map_err(|_| ())
+                } else {
+                    recovery::compare(p, k, parts[4])
+                        .map(|m| (None, m))
+                        .map_err(|_| ())
+                }
+            });
+            match result {
+                Ok((Some(d), _)) => {
+                    if json {
+                        println!(
+                            r#"{{"schema":1,"status":"local_recovery_receipt","digest":"{d}","freshness_verified":false,"authorized":false}}"#
+                        );
+                    } else {
+                        println!("{d}");
+                    }
+                }
+                Ok((None, m)) => {
+                    if json {
+                        println!(
+                            r#"{{"schema":1,"status":"local_recovery_comparison","matches":{m},"freshness_verified":false,"authorized":false}}"#
+                        );
+                    } else {
+                        println!("Receipt matches: {m}; no repair authorization.");
+                    }
+                    if !m {
+                        return Err(2);
+                    }
+                }
+                Err(()) => {
+                    if json {
+                        println!(
+                            r#"{{"schema":1,"status":"recovery_receipt_refused","authorized":false}}"#
+                        );
+                    } else {
+                        eprintln!("Recovery receipt refused.");
+                    }
+                    return Err(2);
+                }
+            }
+        }
         ["recover", "inspect", kind, dir] => {
             let result = recovery::Kind::parse(kind).ok_or(()).and_then(|k| {
                 recovery::inspect(std::path::Path::new(dir), k)
@@ -161,11 +208,11 @@ fn run() -> Result<(), u8> {
         ["capabilities"] => {
             if json {
                 println!(
-                    r#"{{"schema":1,"implemented":["status","doctor","capabilities","audit ssh-config","migrate --dry-run","policy default","policy check","device inspect","cert inspect","policy save DIR","policy show DIR","proof challenge","proof verify","device enroll DIR","device status DIR ID","device revoke DIR ID","nonce issue DIR ID SESSION TTL","nonce verify DIR ID SESSION","trust anchor DIR PRINCIPAL","trust krl DIR","trust status DIR","cert verify DIR PRINCIPAL CHALLENGE","ssh profile","signer fixture POLICY_DIR PRINCIPAL TTL","certflow issue REG TRUST ID SESSION PRINCIPAL TTL","certflow verify REG TRUST ID SESSION PRINCIPAL","trust revision DIR PRINCIPAL","trust successor OLD NEW PRINCIPAL EXPECTED_DIGEST","authority init DIR SNAP PRINCIPAL DIGEST","authority status DIR","authority revoke DIR OLD NEW DIGEST","authority issue DIR REG SNAP ID SESSION TTL","authority verify DIR REG SNAP ID SESSION","vault init DIR","vault status DIR","vault update DIR EXPECTED_REVISION","vault history DIR","recover inspect KIND DIR"],"credential_issuance":false,"fixture_certificate_issuance":true,"host_mutation":false}}"#
+                    r#"{{"schema":1,"implemented":["status","doctor","capabilities","audit ssh-config","migrate --dry-run","policy default","policy check","device inspect","cert inspect","policy save DIR","policy show DIR","proof challenge","proof verify","device enroll DIR","device status DIR ID","device revoke DIR ID","nonce issue DIR ID SESSION TTL","nonce verify DIR ID SESSION","trust anchor DIR PRINCIPAL","trust krl DIR","trust status DIR","cert verify DIR PRINCIPAL CHALLENGE","ssh profile","signer fixture POLICY_DIR PRINCIPAL TTL","certflow issue REG TRUST ID SESSION PRINCIPAL TTL","certflow verify REG TRUST ID SESSION PRINCIPAL","trust revision DIR PRINCIPAL","trust successor OLD NEW PRINCIPAL EXPECTED_DIGEST","authority init DIR SNAP PRINCIPAL DIGEST","authority status DIR","authority revoke DIR OLD NEW DIGEST","authority issue DIR REG SNAP ID SESSION TTL","authority verify DIR REG SNAP ID SESSION","vault init DIR","vault status DIR","vault update DIR EXPECTED_REVISION","vault history DIR","recover inspect KIND DIR","recover receipt KIND DIR","recover compare KIND DIR DIGEST"],"credential_issuance":false,"fixture_certificate_issuance":true,"host_mutation":false}}"#
                 );
             } else {
                 println!(
-                    "status, doctor, capabilities, audit ssh-config, migrate --dry-run, policy default, policy check, device inspect, cert inspect, policy save DIR, policy show DIR, proof challenge, proof verify, device enroll/status/revoke, nonce issue/verify, trust anchor/krl/status, cert verify, ssh profile, signer fixture, certflow issue/verify, trust revision/successor, authority init/status/revoke/issue/verify, vault init/status/update/history, recover inspect KIND DIR"
+                    "status, doctor, capabilities, audit ssh-config, migrate --dry-run, policy default, policy check, device inspect, cert inspect, policy save DIR, policy show DIR, proof challenge, proof verify, device enroll/status/revoke, nonce issue/verify, trust anchor/krl/status, cert verify, ssh profile, signer fixture, certflow issue/verify, trust revision/successor, authority init/status/revoke/issue/verify, vault init/status/update/history, recover inspect/receipt/compare"
                 );
             }
         }

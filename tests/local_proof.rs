@@ -524,3 +524,70 @@ fn recovery_registry_valid_and_malformed_records() {
     assert!(o.contains("\"invalid\":1") && !o.contains("corrupted-secret-material"));
     assert_eq!(fs::read(&path).unwrap(), b"corrupted-secret-material");
 }
+
+#[test]
+fn receipt_policy_content_and_comparison() {
+    let d = Fixture::new();
+    let copy = Fixture::new();
+    let p = gc_passwordless::policy::DEFAULT;
+    assert_eq!(cli(&["policy", "save", d.path()], p.as_bytes()).0, 0);
+    assert_eq!(cli(&["policy", "save", copy.path()], p.as_bytes()).0, 0);
+    let (c, o) = cli(&["recover", "receipt", "policy", d.path()], b"");
+    assert_eq!(c, 0);
+    let hash = o.trim_end();
+    assert_eq!(hash.len(), 64);
+    assert_eq!(
+        cli(&["recover", "receipt", "policy", copy.path()], b""),
+        (0, o.clone())
+    );
+    assert_eq!(
+        cli(&["recover", "compare", "policy", d.path(), hash], b"").0,
+        0
+    );
+    fs::write(copy.0.join("policy.conf"), p.replace("=900", "=600")).unwrap();
+    let (c, out) = cli(
+        &["--json", "recover", "compare", "policy", copy.path(), hash],
+        b"",
+    );
+    assert_eq!(c, 2);
+    assert!(out.contains("\"matches\":false") && !out.contains(hash));
+    assert_eq!(
+        cli(&["recover", "compare", "policy", d.path(), "invalid"], b"").0,
+        2
+    );
+    assert_eq!(
+        cli(&["recover", "receipt", "authority", d.path()], b"").0,
+        2
+    );
+    assert_eq!(fs::read_dir(&d.0).unwrap().count(), 1);
+}
+#[test]
+fn receipt_policy_interruption_and_revision_change() {
+    let d = Fixture::new();
+    let p = gc_passwordless::policy::DEFAULT;
+    let (c, o) = cli(&["vault", "init", d.path()], p.as_bytes());
+    assert_eq!(c, 0);
+    let rev = o.lines().next().unwrap();
+    let (c, o) = cli(&["recover", "receipt", "policy", d.path()], b"");
+    assert_eq!(c, 0);
+    let hash = o.trim_end();
+    assert_eq!(
+        cli(
+            &["vault", "update", d.path(), rev],
+            p.replace("=900", "=60").as_bytes()
+        )
+        .0,
+        0
+    );
+    assert_eq!(
+        cli(&["recover", "compare", "policy", d.path(), hash], b"").0,
+        2
+    );
+    let marker = d.0.join(".policy-lock");
+    fs::write(&marker, b"test marker").unwrap();
+    fs::set_permissions(&marker, fs::Permissions::from_mode(0o600)).unwrap();
+    let (c, o) = cli(&["--json", "recover", "receipt", "policy", d.path()], b"");
+    assert_eq!(c, 2);
+    assert!(o.contains("recovery_receipt_refused") && !o.contains("\"digest\""));
+    assert_eq!(fs::read(&marker).unwrap(), b"test marker");
+}

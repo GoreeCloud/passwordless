@@ -358,3 +358,47 @@ fn separate_device_challenges_and_revocation() {
         .contains("device_revoked"));
     assert_eq!(verify(&d, &id_b, &s, &sign(&b, &id_b, &s, &nb)).0, 0);
 }
+
+#[test]
+fn receipt_registry_tracks_consumption_and_revocation() {
+    let d = Fixture::new();
+    let k = Fixture::new();
+    let key = k.key("key");
+    let id = enroll(&d, &key);
+    let receipt = || {
+        let (c, o) = cli(&["recover", "receipt", "registry", d.path()], b"");
+        assert_eq!(c, 0, "{o}");
+        o.trim_end().to_owned()
+    };
+    let initial = receipt();
+    let session = "a".repeat(64);
+    let nonce = issue(&d, &id, &session, "120");
+    let active = receipt();
+    assert_ne!(initial, active);
+    assert_eq!(
+        verify(&d, &id, &session, &sign(&key, &id, &session, &nonce)).0,
+        0
+    );
+    assert_eq!(receipt(), initial); // equality is content, NOT proof of freshness
+    assert_eq!(cli(&["device", "revoke", d.path(), &id], b"").0, 0);
+    assert_ne!(receipt(), initial);
+    assert_eq!(
+        cli(&["recover", "compare", "registry", d.path(), &active], b"").0,
+        2
+    );
+}
+#[test]
+fn invalid_registry_inventory_preserves_lock() {
+    let d = Fixture::new();
+    let k = Fixture::new();
+    let key = k.key("key");
+    let id = enroll(&d, &key);
+    let record = d.0.join(format!("device-{id}.record"));
+    fs::write(&record, b"malformed fixture").unwrap();
+    assert_eq!(cli(&["device", "status", d.path(), &id], b"").0, 2);
+    let marker = d.0.join(".registry-lock");
+    assert!(marker.exists());
+    assert_eq!(fs::read(&marker).unwrap(), b"registry-operation-v1\n");
+    assert_eq!(cli(&["recover", "receipt", "registry", d.path()], b"").0, 2);
+    assert_eq!(fs::read(&record).unwrap(), b"malformed fixture");
+}
