@@ -13,3 +13,7 @@ Both RecoveryApprove and RecoveryToken verification now reject the current CA ke
 Tests cover lifecycle outcomes and migration of synthetic legacy state, full journal refusal, synthetic pending state with no marker, receipt refusal, previously revoked reviewer, nominated reviewer and CA reviewer rejection, plus the existing concurrency, replay, time and evidence regressions. Pending-state fixture does not simulate an actual disk fault or power failure. Same-UID modification, copied stores, untrusted time and filesystem rollback remain outside assurance.
 
 An inactive journal whose final outcome is superseded is structurally impossible: supersession and issuance of its successor are one publication. The reader refuses this shape; this is not tamper detection or independent rollback protection.
+
+## Independently retained receipt comparison
+
+Development-only `gc-passwordless [--json] recover journal-review PRIOR CURRENT PRIOR_RECEIPT` compares two distinct owner-private, quiescent token directories. Obtain PRIOR_RECEIPT independently using existing recover receipt recoverytoken and keep the prior snapshot and receipt outside the current store's rollback domain. Refuses pending or obstructed snapshots, empty prior history, truncated or replaced history and changed terminal outcomes. Exit 2 on mismatch or refusal. No freshness, provenance, rollback resistance, enrollment or repair authorization established; a forged suffix can still look compatible. Neither store is written.
