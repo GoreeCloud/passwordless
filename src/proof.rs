@@ -72,6 +72,13 @@ fn parse(input: &str) -> Result<(&str, String, &str), Error> {
     if algorithm != "ssh-ed25519" {
         return Err(Error::Input);
     }
+    validate_signature(sig)?;
+    Ok((challenge, key, sig))
+}
+fn validate_signature(sig: &str) -> Result<(), Error> {
+    if sig.len() > 16_384 {
+        return Err(Error::Input);
+    }
     let body = sig
         .strip_prefix("-----BEGIN SSH SIGNATURE-----\n")
         .and_then(|s| s.strip_suffix("-----END SSH SIGNATURE-----\n"))
@@ -86,15 +93,24 @@ fn parse(input: &str) -> Result<(&str, String, &str), Error> {
     {
         return Err(Error::Input);
     }
-    Ok((challenge, key, sig))
+    Ok(())
 }
 pub fn verify(input: &str) -> Result<(), Error> {
     let (challenge, key, sig) = parse(input)?;
+    verify_message(&key, challenge, sig, NAMESPACE)
+}
+pub(crate) fn verify_message(
+    key: &str,
+    message: &str,
+    sig: &str,
+    namespace: &'static str,
+) -> Result<(), Error> {
+    validate_signature(sig)?;
     let scratch = Scratch::new().map_err(|_| Error::Unavailable)?;
     scratch
         .write(
             "allowed",
-            &format!("{PRINCIPAL} namespaces=\"{NAMESPACE}\" {key}"),
+            &format!("{PRINCIPAL} namespaces=\"{namespace}\" {key}"),
         )
         .map_err(|_| Error::Unavailable)?;
     scratch
@@ -110,7 +126,7 @@ pub fn verify(input: &str) -> Result<(), Error> {
             "-f",
         ])
         .arg(scratch.0.join("allowed"))
-        .args(["-I", PRINCIPAL, "-n", NAMESPACE, "-s"])
+        .args(["-I", PRINCIPAL, "-n", namespace, "-s"])
         .arg(scratch.0.join("signature"))
         .env_clear()
         .env("LC_ALL", "C")
@@ -123,7 +139,7 @@ pub fn verify(input: &str) -> Result<(), Error> {
         .stdin
         .take()
         .ok_or(Error::Unavailable)?
-        .write_all(challenge.as_bytes());
+        .write_all(message.as_bytes());
     let status = child.wait().map_err(|_| Error::Unavailable)?;
     if wrote.is_err() || !status.success() {
         return Err(Error::Rejected);
