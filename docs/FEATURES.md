@@ -37,3 +37,5 @@ TrustLedger supports coordinated additive revocation with current-head/digest ch
 RecoveryGuard supports cross-store reconciliation with independently retained prior head, validated ledger tail and exact old/new snapshot digests; no repair authorization or additive proof.
 
 TrustProof development subset: independently retained old/new snapshot digests, restricted explicit Ed25519 KRL exact-set comparison and single nominated addition; no general KRL proof, freshness or authorization.
+
+RecoveryApprove development subset: signed short-lived review of ledger-ahead evidence, restricted TrustProof and marker metadata binding; no execution token, nonce consumption or repair authority.

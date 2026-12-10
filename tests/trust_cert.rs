@@ -2137,3 +2137,234 @@ fn trustproof_unsupported_sections_and_unsafe_context() {
     assert_eq!(prove_delta(&old, &next, &d, &d2, &user).0, 2);
     assert_eq!(fs::read(&marker).unwrap(), b"interruption");
 }
+
+fn approve_fixture() -> (
+    Temp,
+    Temp,
+    Temp,
+    Temp,
+    Temp,
+    PathBuf,
+    PathBuf,
+    String,
+    String,
+    String,
+) {
+    let (old, k, _ca, user) = empty_setup();
+    let auth = Temp::new();
+    let ledger = Temp::new();
+    let next = Temp::new();
+    let signer = k.key("approver");
+    let (_, od, _) = auth_init(&auth, &old);
+    let h = ledger_init(&ledger, &auth, &old);
+    let authority_file = auth.0.join("authority.conf");
+    let prior = fs::read(&authority_file).unwrap();
+    assert_eq!(
+        coordinated_revoke(&ledger, &auth, &old, &next, &h, &od, &user).0,
+        0
+    );
+    let (nd, _) = revision(&next);
+    // Reconstruct the same ledger-ahead state as the injected failure unit test.
+    fs::write(authority_file, prior).unwrap();
+    for f in [
+        auth.0.join(".authority-lock"),
+        ledger.0.join(".ledger-lock"),
+    ] {
+        fs::write(&f, b"fixture interrupted").unwrap();
+        fs::set_permissions(f, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    (old, k, auth, ledger, next, user, signer, h, od, nd)
+}
+const APPROVE_NS: &str = "goreecloud-passwordless-recoveryapprove-v1";
+#[test]
+fn recoveryapprove_signed_review_and_context() {
+    let (old, _k, a, l, new, user, signer, h, od, nd) = approve_fixture();
+    let n = "a".repeat(64);
+    let key = fs::read(user.with_extension("pub")).unwrap();
+    let pin = fresh_pin(&signer);
+    let args = [
+        "recover",
+        "prepare",
+        l.path(),
+        a.path(),
+        old.path(),
+        new.path(),
+        &h,
+        &od,
+        &nd,
+        &n,
+        "120",
+    ];
+    let (c, m) = cli(&args, &key);
+    assert_eq!(c, 0, "{m}");
+    let mut payload = key.clone();
+    payload.extend(fresh_payload(&signer, &m, APPROVE_NS));
+    let verify = [
+        "--json",
+        "recover",
+        "verify",
+        l.path(),
+        a.path(),
+        old.path(),
+        new.path(),
+        &h,
+        &od,
+        &nd,
+        &n,
+        &pin,
+    ];
+    let (c, o) = cli(&verify, &payload);
+    assert_eq!(c, 0, "{o}");
+    assert!(o.contains("\"signature_verified\":true") && o.contains("\"repair_authorized\":false"));
+    assert_eq!(cli(&verify, &payload).0, 0); // review evidence, not single-use
+    let mut wrong = verify;
+    wrong[10] = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+    assert_eq!(cli(&wrong, &payload).0, 2);
+    let mut wrong = verify;
+    wrong[11] = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+    assert_eq!(cli(&wrong, &payload).0, 2);
+    assert_eq!(
+        fs::read(a.0.join(".authority-lock")).unwrap(),
+        b"fixture interrupted"
+    );
+    assert_eq!(
+        fs::read(l.0.join(".ledger-lock")).unwrap(),
+        b"fixture interrupted"
+    );
+}
+#[test]
+fn recoveryapprove_changed_markers_and_wrong_signature() {
+    let (old, k, a, l, new, user, signer, h, od, nd) = approve_fixture();
+    let n = "b".repeat(64);
+    let key = fs::read(user.with_extension("pub")).unwrap();
+    let pin = fresh_pin(&signer);
+    let (c, m) = cli(
+        &[
+            "recover",
+            "prepare",
+            l.path(),
+            a.path(),
+            old.path(),
+            new.path(),
+            &h,
+            &od,
+            &nd,
+            &n,
+            "120",
+        ],
+        &key,
+    );
+    assert_eq!(c, 0, "{m}");
+    let args = [
+        "recover",
+        "verify",
+        l.path(),
+        a.path(),
+        old.path(),
+        new.path(),
+        &h,
+        &od,
+        &nd,
+        &n,
+        &pin,
+    ];
+    let mut bad = key.clone();
+    bad.extend(fresh_payload(&signer, &m, FRESH_NS));
+    assert_eq!(cli(&args, &bad).0, 2);
+    let mut wrong = key.clone();
+    wrong.extend(fresh_payload(&k.key("wrong"), &m, APPROVE_NS));
+    assert_eq!(cli(&args, &wrong).0, 2);
+    let mut good = key.clone();
+    good.extend(fresh_payload(&signer, &m, APPROVE_NS));
+    fs::write(a.0.join(".authority-lock"), b"changed evidence").unwrap();
+    assert_eq!(cli(&args, &good).0, 2);
+    fs::remove_file(a.0.join(".authority-lock")).unwrap();
+    assert_eq!(
+        cli(
+            &[
+                "recover",
+                "prepare",
+                l.path(),
+                a.path(),
+                old.path(),
+                new.path(),
+                &h,
+                &od,
+                &nd,
+                &n,
+                "120"
+            ],
+            &key
+        )
+        .0,
+        2
+    );
+}
+#[test]
+fn recoveryapprove_refuses_unapproved_key_and_time() {
+    let (old, k, a, l, new, user, signer, h, od, nd) = approve_fixture();
+    let n = "c".repeat(64);
+    let key = fs::read(user.with_extension("pub")).unwrap();
+    let pin = fresh_pin(&signer);
+    let args = [
+        "recover",
+        "prepare",
+        l.path(),
+        a.path(),
+        old.path(),
+        new.path(),
+        &h,
+        &od,
+        &nd,
+        &n,
+        "120",
+    ];
+    assert_eq!(
+        cli(
+            &args,
+            &fs::read(k.key("other").with_extension("pub")).unwrap()
+        )
+        .0,
+        2
+    );
+    for ttl in ["0", "121"] {
+        let mut invalid = args;
+        invalid[10] = ttl;
+        assert_eq!(cli(&invalid, &key).0, 2);
+    }
+    let (c, m) = cli(&args, &key);
+    assert_eq!(c, 0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let prefix = m.lines().take(4).collect::<Vec<_>>().join("\n");
+    for (i, e) in [(now - 120, now - 1), (now + 10, now + 20), (now, now + 121)] {
+        let mut payload = key.clone();
+        payload.extend(fresh_payload(
+            &signer,
+            &format!("{prefix}\nissued={i}\nexpires={e}\n"),
+            APPROVE_NS,
+        ));
+        assert_eq!(
+            cli(
+                &[
+                    "recover",
+                    "verify",
+                    l.path(),
+                    a.path(),
+                    old.path(),
+                    new.path(),
+                    &h,
+                    &od,
+                    &nd,
+                    &n,
+                    &pin
+                ],
+                &payload
+            )
+            .0,
+            2
+        );
+    }
+}

@@ -359,13 +359,23 @@ pub fn prove(
     let nominated = ca_key(revoked)?;
     let a = Store::open(old).map_err(store)?;
     let b = Store::open(new).map_err(store)?;
+    prove_store(&a, &b, p, old_digest, new_digest, &nominated)
+}
+pub(crate) fn prove_store(
+    a: &Store,
+    b: &Store,
+    p: &str,
+    old_digest: &str,
+    new_digest: &str,
+    nominated: &str,
+) -> Result<AdditiveProof, Error> {
     if a.identity().map_err(store)? == b.identity().map_err(store)? {
         return Err(Error::Input);
     }
-    inventory(&a)?;
-    inventory(&b)?;
-    let anchor = load_anchor(&a)?;
-    if anchor.0 != p || load_anchor(&b)? != anchor {
+    inventory(a)?;
+    inventory(b)?;
+    let anchor = load_anchor(a)?;
+    if anchor.0 != p || load_anchor(b)? != anchor {
         return Err(Error::Rejected);
     }
     let prior = a.read_bytes(KRL, KRL_LIMIT).map_err(store)?;
@@ -395,13 +405,13 @@ pub fn prove(
         .difference(&old_set.keys)
         .next()
         .ok_or(Error::Rejected)?;
-    if !crate::trustproof::nominated(added, &nominated)? {
+    if !crate::trustproof::nominated(added, nominated)? {
         return Err(Error::Rejected);
     }
-    inventory(&a)?;
-    inventory(&b)?;
-    if load_anchor(&a)? != anchor
-        || load_anchor(&b)? != anchor
+    inventory(a)?;
+    inventory(b)?;
+    if load_anchor(a)? != anchor
+        || load_anchor(b)? != anchor
         || a.read_bytes(KRL, KRL_LIMIT).map_err(store)? != prior
         || b.read_bytes(KRL, KRL_LIMIT).map_err(store)? != next
     {

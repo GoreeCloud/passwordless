@@ -48,3 +48,5 @@ Coordinated development revocation: see [TrustLedger](docs/TRUSTLEDGER.md) for l
 Read-only coordinated trust recovery diagnostics: see [RecoveryGuard](docs/RECOVERYGUARD.md).
 
 See [TrustProof](docs/TRUSTPROOF.md) for independently checkable explicit-Ed25519 revocation additions; general KRL semantics and repair remain outside scope.
+
+See [RecoveryApprove](docs/RECOVERYAPPROVE.md) for signed forward-recovery review evidence; no repair execution.
