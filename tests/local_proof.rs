@@ -426,3 +426,101 @@ fn vault_pending_marker_blocks_signer() {
     assert!(marker.exists());
     assert!(d.0.join("policy-vault.conf").exists());
 }
+
+#[test]
+fn recovery_policy_readonly_and_marker_evidence() {
+    let d = Fixture::new();
+    let p = gc_passwordless::policy::DEFAULT;
+    assert_eq!(cli(&["recover", "inspect", "policy", d.path()], b"").0, 2);
+    assert_eq!(cli(&["vault", "init", d.path()], p.as_bytes()).0, 0);
+    let file = d.0.join("policy-vault.conf");
+    let before = fs::read(&file).unwrap();
+    let (c, o) = cli(&["--json", "recover", "inspect", "policy", d.path()], b"");
+    assert_eq!(c, 0, "{o}");
+    assert!(
+        o.contains("no_observed_obstruction")
+            && o.contains("\"valid\":1")
+            && o.contains("\"repair_authorized\":false")
+    );
+    assert_eq!(fs::read_dir(&d.0).unwrap().count(), 1);
+    let lock = d.0.join(".policy-lock");
+    let pending = d.0.join(".policy-vault-pending");
+    let stage = d.0.join(format!(".policy-vault-stage-{}", "a".repeat(64)));
+    for f in [&lock, &pending, &stage] {
+        fs::write(f, b"synthetic-private-evidence").unwrap();
+        fs::set_permissions(f, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let (c, o) = cli(&["--json", "recover", "inspect", "policy", d.path()], b"");
+    assert_eq!(c, 2);
+    assert!(
+        o.contains("operation_present_or_interrupted")
+            && o.contains("\"markers\":2")
+            && o.contains("\"stages\":1")
+            && o.contains("\"valid\":1")
+    );
+    assert!(!o.contains("synthetic-private-evidence"));
+    assert_eq!(fs::read_dir(&d.0).unwrap().count(), 4);
+    assert_eq!(fs::read(&file).unwrap(), before);
+    for f in [&lock, &pending, &stage] {
+        assert_eq!(fs::read(f).unwrap(), b"synthetic-private-evidence");
+    }
+}
+#[test]
+fn recovery_unknown_files_and_links_redacted() {
+    let d = Fixture::new();
+    let target = Fixture::new();
+    let hidden = target.0.join("secret-marker-name");
+    fs::write(&hidden, b"secret-marker-content").unwrap();
+    symlink(&hidden, d.0.join("policy.conf")).unwrap();
+    fs::write(
+        d.0.join("secret-unrecognized-name"),
+        b"secret-unrecognized-content",
+    )
+    .unwrap();
+    let (c, o) = cli(&["--json", "recover", "inspect", "policy", d.path()], b"");
+    assert_eq!(c, 2);
+    assert!(
+        o.contains("unsafe_or_invalid") && o.contains("\"unknown\":1") && o.contains("\"valid\":0")
+    );
+    assert!(!o.contains("secret-"));
+    assert_eq!(fs::read(&hidden).unwrap(), b"secret-marker-content");
+    assert_eq!(fs::read_dir(&d.0).unwrap().count(), 2);
+}
+#[test]
+fn recovery_fifo_and_inventory_bound() {
+    let d = Fixture::new();
+    assert!(Command::new("/usr/bin/mkfifo")
+        .arg(d.0.join("policy.conf"))
+        .status()
+        .unwrap()
+        .success());
+    assert_eq!(cli(&["recover", "inspect", "policy", d.path()], b"").0, 2);
+    for i in 0..128 {
+        fs::write(d.0.join(format!("file-{i}")), b"").unwrap();
+    }
+    let (c, o) = cli(&["--json", "recover", "inspect", "policy", d.path()], b"");
+    assert_eq!(c, 2);
+    assert!(o.contains("recovery_inspection_refused"));
+    assert_eq!(fs::read_dir(&d.0).unwrap().count(), 129);
+}
+#[test]
+fn recovery_registry_valid_and_malformed_records() {
+    let d = Fixture::new();
+    let k = Fixture::new();
+    let key = k.key("fixture");
+    let (c, o) = cli(
+        &["device", "enroll", d.path()],
+        &fs::read(key.with_extension("pub")).unwrap(),
+    );
+    assert_eq!(c, 0);
+    let id = o.trim_end();
+    let (c, o) = cli(&["--json", "recover", "inspect", "registry", d.path()], b"");
+    assert_eq!(c, 0);
+    assert!(o.contains("\"valid\":1") && !o.contains(id));
+    let path = d.0.join(format!("device-{id}.record"));
+    fs::write(&path, b"corrupted-secret-material").unwrap();
+    let (c, o) = cli(&["--json", "recover", "inspect", "registry", d.path()], b"");
+    assert_eq!(c, 2);
+    assert!(o.contains("\"invalid\":1") && !o.contains("corrupted-secret-material"));
+    assert_eq!(fs::read(&path).unwrap(), b"corrupted-secret-material");
+}

@@ -237,3 +237,7 @@ pub fn verify(
         Ok(())
     })
 }
+
+pub(crate) fn diagnostic_record(s: &Store) -> bool {
+    load(s).is_ok()
+}

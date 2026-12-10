@@ -32,3 +32,5 @@ See [TrustSync](docs/TRUSTSYNC.md) for immutable additive local revocation revis
 See [TrustAuthority](docs/TRUSTAUTHORITY.md) for managed owner-local active trust revision selection.
 
 See [PolicyVault](docs/POLICYVAULT.md) for bounded, conflict-aware owner-local policy revisions.
+
+See [RecoveryGuard](docs/RECOVERYGUARD.md) for bounded read-only inspection of local security stores.
