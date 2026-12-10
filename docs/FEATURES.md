@@ -39,3 +39,5 @@ RecoveryGuard supports cross-store reconciliation with independently retained pr
 TrustProof development subset: independently retained old/new snapshot digests, restricted explicit Ed25519 KRL exact-set comparison and single nominated addition; no general KRL proof, freshness or authorization.
 
 RecoveryApprove development subset: signed short-lived review of ledger-ahead evidence, restricted TrustProof and marker metadata binding; no execution token, nonce consumption or repair authority.
+
+RecoveryToken development subset: stored exact signed-review challenge, random nonce, pinned approver distinct from nominated key, consume-before-verification, same-boot expiry and seventh RecoveryGuard store kind. No repair authority.
