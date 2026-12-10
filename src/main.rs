@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
-use gc_passwordless::{assess, bounded_input, migration_status, CHECKS};
+use gc_passwordless::{assess, bounded_input, credential, migration_status, policy, CHECKS};
 use std::{env, fs, io, process::ExitCode};
 
-const HELP: &str = "GoreeCloud Passwordless — read-only development foundation\n\nUsage: gc-passwordless [--json] <status|doctor|capabilities|audit ssh-config|migrate --dry-run>\n       gc-passwordless --help | --version\n\nAudit and migration read an untrusted normalized sshd -T transcript from stdin.\nNo host changes, credential issuance, authentication or authorization.\n";
+const HELP: &str = "GoreeCloud Passwordless — read-only development foundation\n\nUsage: gc-passwordless [--json] <status|doctor|capabilities|audit ssh-config|migrate --dry-run|policy default|policy check|device inspect|cert inspect>\n       gc-passwordless --help | --version\n\nAudit and migration read an untrusted normalized sshd -T transcript from stdin.\nPolicy check and public credential inspection also read explicit stdin.\nNo host changes, credential issuance, authentication or authorization.\n";
 
 fn presence(path: &str) -> &'static str {
     match fs::symlink_metadata(path) {
@@ -50,11 +50,11 @@ fn run() -> Result<(), u8> {
         ["capabilities"] => {
             if json {
                 println!(
-                    r#"{{"schema":1,"implemented":["status","doctor","capabilities","audit ssh-config","migrate --dry-run"],"credential_issuance":false,"host_mutation":false}}"#
+                    r#"{{"schema":1,"implemented":["status","doctor","capabilities","audit ssh-config","migrate --dry-run","policy default","policy check","device inspect","cert inspect"],"credential_issuance":false,"host_mutation":false}}"#
                 );
             } else {
                 println!(
-                    "status, doctor, capabilities, audit ssh-config, migrate --dry-run (read-only)"
+                    "status, doctor, capabilities, audit ssh-config, migrate --dry-run, policy default, policy check, device inspect, cert inspect (read-only)"
                 );
             }
         }
@@ -85,6 +85,78 @@ fn run() -> Result<(), u8> {
                 println!(
                     "Presence is not evidence of usability, identity, trust or configuration."
                 );
+            }
+        }
+        ["policy", "default"] => {
+            if json {
+                println!(
+                    r#"{{"schema":1,"certificate_ttl_seconds":900,"offline_ttl_seconds":0,"require_user_verification":true,"require_host_verification":true,"allow_agent_forwarding":false,"enforced":false}}"#
+                );
+            } else {
+                print!("{}", policy::DEFAULT);
+            }
+        }
+        ["policy", "check"] => {
+            let input = bounded_input(io::stdin().lock()).map_err(|_| {
+                eprintln!("Input rejected: expected bounded UTF-8 policy.");
+                2
+            })?;
+            match policy::validate(&input) {
+                Ok(p) => {
+                    if json {
+                        println!(
+                            r#"{{"schema":1,"status":"valid_advisory_policy","certificate_ttl_seconds":{},"offline_ttl_seconds":{},"enforced":false,"authorized":false}}"#,
+                            p.certificate_ttl_seconds, p.offline_ttl_seconds
+                        );
+                    } else {
+                        println!("Valid advisory policy; not enforced or authorized.");
+                    }
+                }
+                Err(e) => {
+                    if json {
+                        println!(
+                            r#"{{"schema":1,"status":"{}","enforced":false,"authorized":false}}"#,
+                            e.label()
+                        );
+                    } else {
+                        eprintln!("Policy rejected: {}", e.label());
+                    }
+                    return Err(2);
+                }
+            }
+        }
+        ["device", "inspect"] | ["cert", "inspect"] => {
+            let input = bounded_input(io::stdin().lock()).map_err(|_| {
+                eprintln!("Input rejected: expected bounded public credential.");
+                2
+            })?;
+            let kind = if parts[0] == "cert" {
+                credential::Kind::Certificate
+            } else {
+                credential::Kind::Key
+            };
+            match credential::inspect(&input, kind) {
+                Ok(r) => {
+                    if json {
+                        println!(
+                            r#"{{"schema":1,"status":"parsed_public_credential","algorithm":"{}","security_key_format":{},"trusted":false,"authorized":false}}"#,
+                            r.algorithm, r.security_key_format
+                        );
+                    } else {
+                        println!("Parsed public credential: {} (security-key format: {}). Trust and authorization not established.",r.algorithm,r.security_key_format);
+                    }
+                }
+                Err(e) => {
+                    if json {
+                        println!(
+                            r#"{{"schema":1,"status":"{}","trusted":false,"authorized":false}}"#,
+                            e.label()
+                        );
+                    } else {
+                        eprintln!("Inspection rejected: {}", e.label());
+                    }
+                    return Err(2);
+                }
             }
         }
         ["audit", "ssh-config"] | ["migrate", "--dry-run"] => {

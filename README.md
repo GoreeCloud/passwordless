@@ -2,7 +2,7 @@
 
 **Password-free access. Trusted devices. Secure infrastructure.**
 
-Planned native, open-source, Linux-first toolkit for headless SSH, scoped elevation, device trust, short-lived credentials, workload identity and safe migration. Unreleased development foundation: read-only CLI diagnostics and advisory SSH transcript assessment. No authentication, signing or deployment. Target platforms: Linux AMD64/ARM64, CLI/TUI, web/PWA, Android and native Linux clients. No custom cryptography; qualified protocol reuse and independent security testing required.
+Planned native, open-source, Linux-first toolkit for headless SSH, scoped elevation, device trust, short-lived credentials, workload identity and safe migration. Unreleased development foundation: read-only CLI diagnostics, advisory SSH transcript and policy validation, OpenSSH-backed public credential inspection. No authentication, signing or deployment. Target platforms: Linux AMD64/ARM64, CLI/TUI, web/PWA, Android and native Linux clients. No custom cryptography; qualified protocol reuse and independent security testing required.
 
 - [Roadmap](docs/ROADMAP.md)
 - [Features](docs/FEATURES.md)
@@ -12,3 +12,5 @@ Planned native, open-source, Linux-first toolkit for headless SSH, scoped elevat
 ## Development
 
 `cargo build --locked`, then `target/debug/gc-passwordless --help`. See [foundation boundaries](docs/FOUNDATION.md).
+
+See [local policy and credential inspection](docs/LOCAL-POLICY.md) for the safety boundaries.
