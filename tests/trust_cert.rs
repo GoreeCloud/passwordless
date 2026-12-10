@@ -907,3 +907,251 @@ fn receipt_trust_and_authority_revision_change() {
         2
     );
 }
+
+fn ledger_head(d: &Temp) -> (String, u64, usize) {
+    let (c, o) = cli(&["ledger", "status", d.path()], b"");
+    assert_eq!(c, 0, "{o}");
+    let mut lines = o.lines();
+    lines.next();
+    (
+        lines.next().unwrap().into(),
+        lines.next().unwrap().parse().unwrap(),
+        lines.next().unwrap().parse().unwrap(),
+    )
+}
+fn ledger_init(d: &Temp, auth: &Temp, snap: &Temp) -> String {
+    let (c, o) = cli(&["ledger", "init", d.path(), auth.path(), snap.path()], b"");
+    assert_eq!(c, 0, "{o}");
+    o.lines().nth(1).unwrap().into()
+}
+#[test]
+fn ledger_observed_revision_and_external_head() {
+    let (old, k, _ca, user) = empty_setup();
+    let auth = Temp::new();
+    let ledger = Temp::new();
+    let next = Temp::new();
+    let other = k.key("other");
+    let (_, d, v) = auth_init(&auth, &old);
+    let head = ledger_init(&ledger, &auth, &old);
+    assert_eq!(ledger_head(&ledger), (head.clone(), v, 1));
+    assert_eq!(
+        cli(
+            &[
+                "ledger",
+                "append",
+                ledger.path(),
+                auth.path(),
+                old.path(),
+                &head
+            ],
+            b""
+        )
+        .0,
+        2
+    );
+    assert_eq!(auth_revoke(&auth, &old, &next, &d, &other).0, 0);
+    assert_eq!(
+        cli(
+            &[
+                "ledger",
+                "append",
+                ledger.path(),
+                auth.path(),
+                old.path(),
+                &head
+            ],
+            b""
+        )
+        .0,
+        2
+    );
+    assert_eq!(
+        cli(
+            &[
+                "ledger",
+                "append",
+                ledger.path(),
+                auth.path(),
+                next.path(),
+                &"f".repeat(64)
+            ],
+            b""
+        )
+        .0,
+        2
+    );
+    let (c, o) = cli(
+        &[
+            "ledger",
+            "append",
+            ledger.path(),
+            auth.path(),
+            next.path(),
+            &head,
+        ],
+        b"",
+    );
+    assert_eq!(c, 0, "{o}");
+    let (new, v2, count) = ledger_head(&ledger);
+    assert_eq!((v2, count), (v + 1, 2));
+    assert_ne!(new, head);
+    assert_eq!(cli(&["ledger", "verify", ledger.path(), &new], b"").0, 0);
+    assert_eq!(cli(&["ledger", "verify", ledger.path(), &head], b"").0, 2);
+    let last = Temp::new();
+    assert_eq!(
+        auth_revoke(&auth, &next, &last, &revision(&next).0, &user).0,
+        0
+    );
+    assert_eq!(
+        cli(
+            &[
+                "ledger",
+                "append",
+                ledger.path(),
+                auth.path(),
+                last.path(),
+                &new
+            ],
+            b""
+        )
+        .0,
+        0
+    );
+}
+#[test]
+fn ledger_tamper_and_truncation() {
+    let (old, k, _ca, _user) = empty_setup();
+    let auth = Temp::new();
+    let ledger = Temp::new();
+    let next = Temp::new();
+    let other = k.key("other");
+    let (_, d, _) = auth_init(&auth, &old);
+    let head = ledger_init(&ledger, &auth, &old);
+    let file = ledger.0.join("trust-ledger.conf");
+    let prior = fs::read(&file).unwrap();
+    assert_eq!(auth_revoke(&auth, &old, &next, &d, &other).0, 0);
+    assert_eq!(
+        cli(
+            &[
+                "ledger",
+                "append",
+                ledger.path(),
+                auth.path(),
+                next.path(),
+                &head
+            ],
+            b""
+        )
+        .0,
+        0
+    );
+    let (new, _, _) = ledger_head(&ledger);
+    let full = fs::read(&file).unwrap();
+    fs::write(&file, &prior).unwrap();
+    assert_eq!(cli(&["ledger", "verify", ledger.path(), &new], b"").0, 2);
+    assert_eq!(cli(&["ledger", "verify", ledger.path(), &head], b"").0, 0);
+    let mut changed = full;
+    let i = changed.len() - 2;
+    changed[i] = if changed[i] == b'a' { b'b' } else { b'a' };
+    fs::write(&file, &changed).unwrap();
+    assert_eq!(cli(&["ledger", "status", ledger.path()], b"").0, 2);
+    assert!(ledger.0.join(".ledger-lock").exists());
+    assert_eq!(fs::read(&file).unwrap(), changed);
+}
+#[test]
+fn ledger_cross_authority_and_skipped_revision() {
+    let (old, k, _ca, user) = empty_setup();
+    let auth = Temp::new();
+    let alt = Temp::new();
+    let ledger = Temp::new();
+    let next = Temp::new();
+    let last = Temp::new();
+    let other = k.key("other");
+    let (_, d, _) = auth_init(&auth, &old);
+    auth_init(&alt, &old);
+    let head = ledger_init(&ledger, &auth, &old);
+    assert_eq!(
+        cli(
+            &[
+                "ledger",
+                "append",
+                ledger.path(),
+                alt.path(),
+                old.path(),
+                &head
+            ],
+            b""
+        )
+        .0,
+        2
+    );
+    assert_eq!(auth_revoke(&auth, &old, &next, &d, &other).0, 0);
+    assert_eq!(
+        auth_revoke(&auth, &next, &last, &revision(&next).0, &user).0,
+        0
+    );
+    assert_eq!(
+        cli(
+            &[
+                "ledger",
+                "append",
+                ledger.path(),
+                auth.path(),
+                last.path(),
+                &head
+            ],
+            b""
+        )
+        .0,
+        2
+    );
+    assert_eq!(ledger_head(&ledger).2, 1);
+}
+#[test]
+fn ledger_concurrent_append_and_recovery() {
+    let (old, k, _ca, _user) = empty_setup();
+    let auth = Temp::new();
+    let ledger = Temp::new();
+    let next = Temp::new();
+    let other = k.key("other");
+    let (_, d, _) = auth_init(&auth, &old);
+    let head = ledger_init(&ledger, &auth, &old);
+    assert_eq!(auth_revoke(&auth, &old, &next, &d, &other).0, 0);
+    let run = || {
+        cli(
+            &[
+                "ledger",
+                "append",
+                ledger.path(),
+                auth.path(),
+                next.path(),
+                &head,
+            ],
+            b"",
+        )
+    };
+    let (x, y) = std::thread::scope(|s| {
+        let x = s.spawn(run);
+        let y = s.spawn(run);
+        (x.join().unwrap(), y.join().unwrap())
+    });
+    assert!(matches!((x.0, y.0), (0, 2) | (2, 0)));
+    assert_eq!(ledger_head(&ledger).2, 2);
+    let (c, o) = cli(&["recover", "receipt", "ledger", ledger.path()], b"");
+    assert_eq!(c, 0, "{o}");
+    let lock = ledger.0.join(".ledger-lock");
+    fs::write(&lock, b"interrupted").unwrap();
+    fs::set_permissions(&lock, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(cli(&["ledger", "status", ledger.path()], b"").0, 2);
+    assert_eq!(
+        cli(&["recover", "receipt", "ledger", ledger.path()], b"").0,
+        2
+    );
+    let (c, o) = cli(
+        &["--json", "recover", "inspect", "ledger", ledger.path()],
+        b"",
+    );
+    assert_eq!(c, 2);
+    assert!(o.contains("operation_present_or_interrupted"));
+    assert!(lock.exists());
+}

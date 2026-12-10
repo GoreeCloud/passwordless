@@ -25,3 +25,5 @@ PolicyVault development subset: 64-revision local history, opaque revision token
 RecoveryGuard development subset: bounded redacted inspection of policy, registry, authority and trust stores, marker/stage evidence and observed inventory-change detection; no automatic repair or recovery authorization.
 
 RecoveryGuard also supports private exact-content receipts and read-only comparison; indeterminate registry inventory operations retain their lock marker.
+
+TrustLedger development subset: bounded local hash-linked authority observations, expected-head conflict detection, exact-next-version checks and RecoveryGuard ledger inspection/receipts; no signed or automatic history.

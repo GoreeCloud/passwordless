@@ -3,10 +3,10 @@ use gc_passwordless::{
     assess, bounded_input, credential, local, migration_status, policy, proof, registry,
     ssh_profile, trust, CHECKS,
 };
-use gc_passwordless::{authority, policyvault, recovery, signer};
+use gc_passwordless::{authority, ledger, policyvault, recovery, signer};
 use std::{env, fs, io, process::ExitCode};
 
-const HELP: &str = "GoreeCloud Passwordless — owner-local development foundation\n\nUsage: gc-passwordless [--json] <status|doctor|capabilities|audit ssh-config|migrate --dry-run|policy default|policy check|device inspect|cert inspect|policy save DIR|policy show DIR|proof challenge|proof verify|device enroll DIR|device status DIR ID|device revoke DIR ID|nonce issue DIR ID SESSION TTL|nonce verify DIR ID SESSION|trust anchor DIR PRINCIPAL|trust krl DIR|trust status DIR|cert verify DIR PRINCIPAL CHALLENGE|ssh profile|signer fixture POLICY_DIR PRINCIPAL TTL|certflow issue REG TRUST ID SESSION PRINCIPAL TTL|certflow verify REG TRUST ID SESSION PRINCIPAL|trust revision DIR PRINCIPAL|trust successor OLD NEW PRINCIPAL EXPECTED_DIGEST|authority init DIR SNAP PRINCIPAL DIGEST|authority status DIR|authority revoke DIR OLD NEW DIGEST|authority issue DIR REG SNAP ID SESSION TTL|authority verify DIR REG SNAP ID SESSION|vault init DIR|vault status DIR|vault update DIR EXPECTED_REVISION|vault history DIR|recover inspect KIND DIR|recover receipt KIND DIR|recover compare KIND DIR DIGEST>\n       gc-passwordless --help | --version\n\nAudit and migration read an untrusted normalized sshd -T transcript from stdin.\nPolicy check and public credential inspection also read explicit stdin.\nPolicy save and registry operations write only explicit owner-local stores. No host changes, production credential issuance, authentication or authorization. Signer fixture creates disposable CA certificates only.\n";
+const HELP: &str = "GoreeCloud Passwordless — owner-local development foundation\n\nUsage: gc-passwordless [--json] <status|doctor|capabilities|audit ssh-config|migrate --dry-run|policy default|policy check|device inspect|cert inspect|policy save DIR|policy show DIR|proof challenge|proof verify|device enroll DIR|device status DIR ID|device revoke DIR ID|nonce issue DIR ID SESSION TTL|nonce verify DIR ID SESSION|trust anchor DIR PRINCIPAL|trust krl DIR|trust status DIR|cert verify DIR PRINCIPAL CHALLENGE|ssh profile|signer fixture POLICY_DIR PRINCIPAL TTL|certflow issue REG TRUST ID SESSION PRINCIPAL TTL|certflow verify REG TRUST ID SESSION PRINCIPAL|trust revision DIR PRINCIPAL|trust successor OLD NEW PRINCIPAL EXPECTED_DIGEST|authority init DIR SNAP PRINCIPAL DIGEST|authority status DIR|authority revoke DIR OLD NEW DIGEST|authority issue DIR REG SNAP ID SESSION TTL|authority verify DIR REG SNAP ID SESSION|vault init DIR|vault status DIR|vault update DIR EXPECTED_REVISION|vault history DIR|recover inspect KIND DIR|recover receipt KIND DIR|recover compare KIND DIR DIGEST|ledger init DIR AUTH SNAP|ledger append DIR AUTH SNAP EXPECTED_HEAD|ledger status DIR|ledger verify DIR EXPECTED_HEAD>\n       gc-passwordless --help | --version\n\nAudit and migration read an untrusted normalized sshd -T transcript from stdin.\nPolicy check and public credential inspection also read explicit stdin.\nPolicy save and registry operations write only explicit owner-local stores. No host changes, production credential issuance, authentication or authorization. Signer fixture creates disposable CA certificates only.\n";
 
 fn presence(path: &str) -> &'static str {
     match fs::symlink_metadata(path) {
@@ -81,6 +81,32 @@ fn vault_output(r: &policyvault::Revision, json: bool) {
         print!("{}", policy::canonical(r.policy));
     }
 }
+fn ledger_output(r: Result<ledger::Summary, ledger::Error>, json: bool) -> Result<(), u8> {
+    match r {
+        Ok(r) => {
+            if json {
+                println!(
+                    r#"{{"schema":1,"status":"local_ledger_validated","authority_id":"{}","head":"{}","krl_version":{},"entries":{},"freshness_verified":false,"authorized":false}}"#,
+                    r.authority, r.head, r.version, r.count
+                );
+            } else {
+                println!("{}\n{}\n{}\n{}", r.authority, r.head, r.version, r.count);
+            }
+            Ok(())
+        }
+        Err(e) => {
+            if json {
+                println!(
+                    r#"{{"schema":1,"status":"{}","authorized":false}}"#,
+                    e.label()
+                );
+            } else {
+                eprintln!("Ledger operation refused: {}", e.label());
+            }
+            Err(2)
+        }
+    }
+}
 fn run() -> Result<(), u8> {
     let mut args: Vec<String> = env::args_os()
         .skip(1)
@@ -107,6 +133,27 @@ fn run() -> Result<(), u8> {
     }
     let parts: Vec<&str> = args.iter().map(String::as_str).collect();
     match parts.as_slice() {
+        ["ledger", "init", dir, auth, snap] | ["ledger", "append", dir, auth, snap, _] => {
+            let d = std::path::Path::new(dir);
+            let a = std::path::Path::new(auth);
+            let s = std::path::Path::new(snap);
+            let r = if parts[1] == "init" {
+                ledger::init(d, a, s)
+            } else {
+                ledger::append(d, a, s, parts[5])
+            };
+            ledger_output(r, json)?;
+        }
+        ["ledger", "status", dir] | ["ledger", "verify", dir, _] => {
+            let d = std::path::Path::new(dir);
+            let r = if parts[1] == "status" {
+                ledger::status(d)
+            } else {
+                ledger::verify(d, parts[3])
+            };
+            ledger_output(r, json)?;
+        }
+
         ["recover", "receipt", kind, dir] | ["recover", "compare", kind, dir, _] => {
             let result = recovery::Kind::parse(kind).ok_or(()).and_then(|k| {
                 let p = std::path::Path::new(dir);
@@ -208,7 +255,7 @@ fn run() -> Result<(), u8> {
         ["capabilities"] => {
             if json {
                 println!(
-                    r#"{{"schema":1,"implemented":["status","doctor","capabilities","audit ssh-config","migrate --dry-run","policy default","policy check","device inspect","cert inspect","policy save DIR","policy show DIR","proof challenge","proof verify","device enroll DIR","device status DIR ID","device revoke DIR ID","nonce issue DIR ID SESSION TTL","nonce verify DIR ID SESSION","trust anchor DIR PRINCIPAL","trust krl DIR","trust status DIR","cert verify DIR PRINCIPAL CHALLENGE","ssh profile","signer fixture POLICY_DIR PRINCIPAL TTL","certflow issue REG TRUST ID SESSION PRINCIPAL TTL","certflow verify REG TRUST ID SESSION PRINCIPAL","trust revision DIR PRINCIPAL","trust successor OLD NEW PRINCIPAL EXPECTED_DIGEST","authority init DIR SNAP PRINCIPAL DIGEST","authority status DIR","authority revoke DIR OLD NEW DIGEST","authority issue DIR REG SNAP ID SESSION TTL","authority verify DIR REG SNAP ID SESSION","vault init DIR","vault status DIR","vault update DIR EXPECTED_REVISION","vault history DIR","recover inspect KIND DIR","recover receipt KIND DIR","recover compare KIND DIR DIGEST"],"credential_issuance":false,"fixture_certificate_issuance":true,"host_mutation":false}}"#
+                    r#"{{"schema":1,"implemented":["status","doctor","capabilities","audit ssh-config","migrate --dry-run","policy default","policy check","device inspect","cert inspect","policy save DIR","policy show DIR","proof challenge","proof verify","device enroll DIR","device status DIR ID","device revoke DIR ID","nonce issue DIR ID SESSION TTL","nonce verify DIR ID SESSION","trust anchor DIR PRINCIPAL","trust krl DIR","trust status DIR","cert verify DIR PRINCIPAL CHALLENGE","ssh profile","signer fixture POLICY_DIR PRINCIPAL TTL","certflow issue REG TRUST ID SESSION PRINCIPAL TTL","certflow verify REG TRUST ID SESSION PRINCIPAL","trust revision DIR PRINCIPAL","trust successor OLD NEW PRINCIPAL EXPECTED_DIGEST","authority init DIR SNAP PRINCIPAL DIGEST","authority status DIR","authority revoke DIR OLD NEW DIGEST","authority issue DIR REG SNAP ID SESSION TTL","authority verify DIR REG SNAP ID SESSION","vault init DIR","vault status DIR","vault update DIR EXPECTED_REVISION","vault history DIR","recover inspect KIND DIR","recover receipt KIND DIR","recover compare KIND DIR DIGEST","ledger init DIR AUTH SNAP","ledger append DIR AUTH SNAP EXPECTED_HEAD","ledger status DIR","ledger verify DIR EXPECTED_HEAD"],"credential_issuance":false,"fixture_certificate_issuance":true,"host_mutation":false}}"#
                 );
             } else {
                 println!(

@@ -241,3 +241,17 @@ pub fn verify(
 pub(crate) fn diagnostic_record(s: &Store) -> bool {
     load(s).is_ok()
 }
+
+// Observation holds the authority lock while the caller records evidence.
+// Callback errors are separate from authority storage errors.
+pub(crate) fn observe<T>(
+    path: &Path,
+    snapshot: &Path,
+    op: impl FnOnce(&State) -> T,
+) -> Result<T, Error> {
+    locked(path, |s| {
+        let r = load(s)?;
+        check(&r, snapshot)?;
+        Ok(op(&r))
+    })
+}
