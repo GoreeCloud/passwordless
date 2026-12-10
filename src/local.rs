@@ -1,7 +1,8 @@
-//! Linux owner-local create-only advisory policy storage.
+//! Linux owner-local advisory policy storage and shared revision-store locking.
 use crate::{
     bounded_input,
     policy::{self, Policy},
+    policyvault,
 };
 use std::{
     fs::{self, File, OpenOptions},
@@ -152,11 +153,73 @@ impl Store {
         Ok(())
     }
 }
+const POLICY_LOCK: &str = ".policy-lock";
+// The same lock serializes both legacy and revisioned stores. Unexpected
+// files or retained markers make the store unusable, rather than guessing.
+pub(crate) fn policy_kind(s: &Store) -> io::Result<Option<&'static str>> {
+    let mut kind = None;
+    for e in s.entries()? {
+        let name = e?.file_name();
+        if name == POLICY_LOCK {
+            continue;
+        }
+        let n = if name == "policy.conf" {
+            "policy.conf"
+        } else if name == policyvault::NAME {
+            policyvault::NAME
+        } else {
+            return Err(err());
+        };
+        if kind.replace(n).is_some() {
+            return Err(err());
+        }
+    }
+    Ok(kind)
+}
+pub(crate) fn with_policy_lock<T, E: From<io::Error>>(
+    path: &Path,
+    op: impl FnOnce(&Store) -> Result<T, E>,
+) -> Result<T, E> {
+    let s = Store::open(path)?;
+    let mut marker = s.create(POLICY_LOCK)?;
+    marker.write_all(b"policy-operation-v1\n")?;
+    marker.sync_all()?;
+    s.sync()?;
+    drop(marker);
+    let result = op(&s);
+    // Only release if there is no remaining staging artifact. A mutation
+    // failure after rename may be indeterminate, so mutation paths retain
+    // a separate durable pending marker until their readback succeeds.
+    policy_kind(&s)?;
+    s.remove(POLICY_LOCK)?;
+    s.sync()?;
+    result
+}
 pub fn save(path: &Path, input: &str) -> io::Result<Policy> {
     let p = policy::validate(input).map_err(|_| err())?;
-    Store::open(path)?.save(p)?;
-    Ok(p)
+    with_policy_lock(path, |s| {
+        if policy_kind(s)?.is_some() {
+            return Err(err());
+        }
+        let mut marker = s.create(".policy-save-pending")?;
+        marker.write_all(b"policy-publication-v1\n")?;
+        marker.sync_all()?;
+        s.sync()?;
+        drop(marker);
+        s.save(p)?;
+        s.remove(".policy-save-pending")?;
+        s.sync()?;
+        Ok(p)
+    })
 }
 pub fn load(path: &Path) -> io::Result<Policy> {
-    Store::open(path)?.load()
+    with_policy_lock(path, |s| match policy_kind(s)? {
+        Some("policy.conf") => s.load(),
+        Some(policyvault::NAME) => policyvault::read(s)
+            .map_err(|_| err())?
+            .last()
+            .map(|r| r.policy)
+            .ok_or_else(err),
+        _ => Err(err()),
+    })
 }

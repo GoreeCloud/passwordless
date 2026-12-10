@@ -4,6 +4,7 @@ pub mod authority;
 pub mod credential;
 pub mod local;
 pub mod policy;
+pub mod policyvault;
 pub mod proof;
 pub mod registry;
 pub mod signer;
