@@ -96,7 +96,7 @@ fn classify(k: Kind, n: &str) -> Class {
         },
     }
 }
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Entry {
     name: std::ffi::OsString,
     class: Class,
@@ -268,4 +268,159 @@ pub fn compare(path: &Path, kind: Kind, expected: &str) -> io::Result<bool> {
         return Err(io::Error::other("invalid receipt"));
     }
     Ok(receipt(path, kind)? == expected)
+}
+
+// Cross-store diagnosis observes published evidence without acquiring or
+// removing transaction markers. Only the exact expected marker names may
+// be present in authority/ledger; partial staging is refused.
+struct Observed {
+    store: Store,
+    kind: Kind,
+    before: Vec<Entry>,
+    published: Vec<Entry>,
+    hash: String,
+}
+fn refused() -> io::Error {
+    io::Error::other("reconciliation refused")
+}
+impl Observed {
+    fn open(path: &Path, kind: Kind, empty_ok: bool) -> io::Result<Self> {
+        let store = Store::open(path)?;
+        let before = scan(&store, kind)?;
+        let published: Vec<_> = before
+            .iter()
+            .filter(|e| e.class == Class::Published)
+            .cloned()
+            .collect();
+        let count = if kind == Kind::Trust { 2 } else { 1 };
+        if before.iter().any(|e| {
+            !e.safe
+                || e.class == Class::Stage
+                || e.class == Class::Unknown
+                || (kind == Kind::Trust && e.class != Class::Published)
+        }) || (published.len() != count && !(empty_ok && before.is_empty()))
+        {
+            return Err(refused());
+        }
+        let hash = digest(&store, kind, &published)?;
+        Ok(Self {
+            store,
+            kind,
+            before,
+            published,
+            hash,
+        })
+    }
+    fn markers(&self) -> usize {
+        self.before.len() - self.published.len()
+    }
+    fn stable(&self) -> io::Result<bool> {
+        Ok(scan(&self.store, self.kind)? == self.before
+            && digest(&self.store, self.kind, &self.published)? == self.hash
+            && scan(&self.store, self.kind)? == self.before)
+    }
+}
+#[derive(Debug)]
+pub struct Reconciliation {
+    pub status: &'static str,
+    pub authority_marker: bool,
+    pub ledger_marker: bool,
+    pub successor_present: bool,
+    pub prior_head_matched: bool,
+}
+impl Reconciliation {
+    pub fn unobstructed(&self) -> bool {
+        matches!(self.status, "prior_aligned" | "successor_aligned")
+            && !self.authority_marker
+            && !self.ledger_marker
+    }
+}
+fn matches_entry(e: &ledger::Entry, r: &trust::Revision) -> bool {
+    e.version == r.version && e.snapshot == r.digest
+}
+fn matches_authority(a: &authority::State, r: &trust::Revision) -> bool {
+    a.version == r.version && a.digest == r.digest
+}
+pub fn reconcile(
+    ledger_path: &Path,
+    authority_path: &Path,
+    old_path: &Path,
+    new_path: &Path,
+    head: &str,
+) -> io::Result<Reconciliation> {
+    if !hex(head) {
+        return Err(refused());
+    }
+    let l = Observed::open(ledger_path, Kind::Ledger, false)?;
+    let a = Observed::open(authority_path, Kind::Authority, false)?;
+    let old = Observed::open(old_path, Kind::Trust, false)?;
+    let new = Observed::open(new_path, Kind::Trust, true)?;
+    let all = [&l, &a, &old, &new];
+    let mut identities = Vec::new();
+    for o in all {
+        let id = o.store.identity()?;
+        if identities.contains(&id) {
+            return Err(refused());
+        }
+        identities.push(id);
+    }
+    let auth = authority::load(&a.store).map_err(|_| refused())?;
+    let (id, last, previous) = ledger::recovery_tail(&l.store).map_err(|_| refused())?;
+    let prior = trust::revision_store(&old.store, &auth.principal).map_err(|_| refused())?;
+    let candidate = if new.published.is_empty() {
+        None
+    } else {
+        if trust::load_anchor(&old.store).map_err(|_| refused())?
+            != trust::load_anchor(&new.store).map_err(|_| refused())?
+        {
+            return Err(refused());
+        }
+        let r = trust::revision_store(&new.store, &auth.principal).map_err(|_| refused())?;
+        if prior.version.checked_add(1) != Some(r.version) || prior.digest == r.digest {
+            return Err(refused());
+        }
+        Some(r)
+    };
+    let prior_head_matched = id == auth.id
+        && (last.hash == head && matches_entry(&last, &prior)
+            || previous
+                .as_ref()
+                .is_some_and(|e| e.hash == head && matches_entry(e, &prior)));
+    let ledger_old = id == auth.id && last.hash == head && matches_entry(&last, &prior);
+    let ledger_new = id == auth.id
+        && prior_head_matched
+        && candidate.as_ref().is_some_and(|r| matches_entry(&last, r))
+        && previous
+            .as_ref()
+            .is_some_and(|e| e.hash == head && matches_entry(e, &prior));
+    let auth_old = matches_authority(&auth, &prior);
+    let auth_new = candidate
+        .as_ref()
+        .is_some_and(|r| matches_authority(&auth, r));
+    let status = match (
+        ledger_old,
+        ledger_new,
+        auth_old,
+        auth_new,
+        candidate.is_some(),
+    ) {
+        (true, false, true, false, false) => "prior_aligned",
+        (true, false, true, false, true) => "successor_staged_unrecorded",
+        (false, true, true, false, true) => "ledger_ahead",
+        (true, false, false, true, true) => "authority_ahead",
+        (false, true, false, true, true) => "successor_aligned",
+        _ => "context_mismatch",
+    };
+    for o in all {
+        if !o.stable()? {
+            return Err(refused());
+        }
+    }
+    Ok(Reconciliation {
+        status,
+        authority_marker: a.markers() != 0,
+        ledger_marker: l.markers() != 0,
+        successor_present: candidate.is_some(),
+        prior_head_matched,
+    })
 }

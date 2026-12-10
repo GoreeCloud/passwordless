@@ -33,3 +33,5 @@ TrustFresh development subset: explicit public signing-key digest, canonical tim
 FreshGuard development subset: random single-use checkpoint challenges with stored signer pin, exact statement binding, 1–120s same-boot expiry, durable consume-before-verify and RecoveryGuard sixth store kind; no distributed freshness or authorization.
 
 TrustLedger supports coordinated additive revocation with current-head/digest checks, dual locks, ledger-before-authority publication and fail-closed interruption handling. Legacy independent commands remain available.
+
+RecoveryGuard supports cross-store reconciliation with independently retained prior head, validated ledger tail and exact old/new snapshot digests; no repair authorization or additive proof.

@@ -113,6 +113,10 @@ impl Store {
     pub(crate) fn entry_metadata(&self, name: &std::ffi::OsStr) -> io::Result<fs::Metadata> {
         fs::symlink_metadata(self.path.join(name))
     }
+    pub(crate) fn identity(&self) -> io::Result<(u64, u64)> {
+        let m = self.dir.metadata()?;
+        Ok((m.dev(), m.ino()))
+    }
     pub(crate) fn uid_for_inspection(&self) -> u32 {
         self.uid
     }

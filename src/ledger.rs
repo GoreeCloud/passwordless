@@ -42,11 +42,11 @@ fn hex(s: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Entry {
-    version: u64,
-    snapshot: String,
+pub(crate) struct Entry {
+    pub(crate) version: u64,
+    pub(crate) snapshot: String,
     previous: String,
-    hash: String,
+    pub(crate) hash: String,
 }
 #[derive(Debug, PartialEq, Eq)]
 struct Ledger {
@@ -343,6 +343,14 @@ fn revoke_with(
     })
 }
 
+// Read-only observation of the last two entries; full chain is validated.
+pub(crate) fn recovery_tail(s: &Store) -> Result<(String, Entry, Option<Entry>), Error> {
+    let l = load(s)?;
+    let last = l.entries.last().ok_or(Error::Store)?.clone();
+    let previous = l.entries.len().checked_sub(2).map(|i| l.entries[i].clone());
+    Ok((l.id, last, previous))
+}
+
 #[cfg(test)]
 mod coordinated_tests {
     use super::*;
@@ -427,5 +435,11 @@ mod coordinated_tests {
             .unwrap();
         assert_eq!(actual.version, prior.version + 1);
         assert_ne!(actual.head, head);
+        let r = crate::recovery::reconcile(&ledger, &auth, &old, &next, &head).unwrap();
+        assert_eq!(r.status, "ledger_ahead");
+        assert!(r.authority_marker && r.ledger_marker && r.prior_head_matched && !r.unobstructed());
+        assert_eq!(fs::read(auth.join("authority.conf")).unwrap(), before_auth);
+        assert!(auth.join(".authority-lock").exists());
+        assert!(ledger.join(".ledger-lock").exists());
     }
 }

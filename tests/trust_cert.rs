@@ -1881,3 +1881,128 @@ fn coordinated_revoke_concurrent_single_winner_and_retained_lock() {
     assert_eq!(fs::read(&lock).unwrap(), b"interrupted");
     assert_eq!(ledger_head(&ledger).0, h2);
 }
+
+fn reconcile(l: &Temp, a: &Temp, old: &Temp, new: &Temp, h: &str) -> (i32, String) {
+    cli(
+        &[
+            "--json",
+            "recover",
+            "reconcile",
+            l.path(),
+            a.path(),
+            old.path(),
+            new.path(),
+            h,
+        ],
+        b"",
+    )
+}
+#[test]
+fn reconcile_staged_and_aligned_revisions() {
+    let (old, k, _ca, user) = empty_setup();
+    let auth = Temp::new();
+    let ledger = Temp::new();
+    let staged = Temp::new();
+    let next = Temp::new();
+    let other = k.key("other");
+    let (_, d, _) = auth_init(&auth, &old);
+    let h = ledger_init(&ledger, &auth, &old);
+    let (c, o) = reconcile(&ledger, &auth, &old, &staged, &h);
+    assert_eq!(c, 0, "{o}");
+    assert!(o.contains("prior_aligned") && o.contains("\"repair_authorized\":false"));
+    assert_eq!(successor(&old, &staged, &d, &other).0, 0);
+    let (c, o) = reconcile(&ledger, &auth, &old, &staged, &h);
+    assert_eq!(c, 2);
+    assert!(
+        o.contains("successor_staged_unrecorded")
+            && o.contains("\"additive_revocation_verified\":false")
+    );
+    assert_eq!(
+        coordinated_revoke(&ledger, &auth, &old, &next, &h, &d, &user).0,
+        0
+    );
+    let (c, o) = reconcile(&ledger, &auth, &old, &next, &h);
+    assert_eq!(c, 0, "{o}");
+    assert!(o.contains("successor_aligned"));
+    let (c, o) = reconcile(&ledger, &auth, &old, &staged, &h);
+    assert_eq!(c, 2);
+    assert!(o.contains("context_mismatch"));
+    assert_eq!(reconcile(&ledger, &auth, &old, &next, &"f".repeat(64)).0, 2);
+}
+#[test]
+fn reconcile_authority_ahead_and_obstructed_alignment() {
+    let (old, k, _ca, _user) = empty_setup();
+    let auth = Temp::new();
+    let ledger = Temp::new();
+    let next = Temp::new();
+    let other = k.key("other");
+    let (_, d, _) = auth_init(&auth, &old);
+    let h = ledger_init(&ledger, &auth, &old);
+    assert_eq!(auth_revoke(&auth, &old, &next, &d, &other).0, 0);
+    let (c, o) = reconcile(&ledger, &auth, &old, &next, &h);
+    assert_eq!(c, 2);
+    assert!(o.contains("authority_ahead"));
+    assert_eq!(
+        cli(
+            &[
+                "ledger",
+                "append",
+                ledger.path(),
+                auth.path(),
+                next.path(),
+                &h
+            ],
+            b""
+        )
+        .0,
+        0
+    );
+    let file = auth.0.join("authority.conf");
+    let before = fs::read(&file).unwrap();
+    let marker = auth.0.join(".authority-lock");
+    fs::write(&marker, b"private-marker-evidence").unwrap();
+    fs::set_permissions(&marker, fs::Permissions::from_mode(0o600)).unwrap();
+    let (c, o) = reconcile(&ledger, &auth, &old, &next, &h);
+    assert_eq!(c, 2);
+    assert!(
+        o.contains("successor_aligned")
+            && o.contains("\"authority_marker\":true")
+            && !o.contains("private-marker-evidence")
+    );
+    assert_eq!(fs::read(&marker).unwrap(), b"private-marker-evidence");
+    assert_eq!(fs::read(&file).unwrap(), before);
+}
+#[test]
+fn reconcile_unsafe_incomplete_and_cross_authority_refused() {
+    let (old, k, _ca, _user) = empty_setup();
+    let auth = Temp::new();
+    let ledger = Temp::new();
+    let next = Temp::new();
+    let alt = Temp::new();
+    let other = k.key("other");
+    let (_, d, _) = auth_init(&auth, &old);
+    auth_init(&alt, &old);
+    let h = ledger_init(&ledger, &auth, &old);
+    assert_eq!(reconcile(&ledger, &alt, &old, &next, &h).0, 2);
+    assert_eq!(reconcile(&ledger, &auth, &old, &old, &h).0, 2);
+    let occupied = next.0.join("unexpected-private-name");
+    fs::write(&occupied, b"private evidence").unwrap();
+    let (c, o) = reconcile(&ledger, &auth, &old, &next, &h);
+    assert_eq!(c, 2);
+    assert!(o.contains("reconciliation_refused") && !o.contains("unexpected-private-name"));
+    fs::remove_file(&occupied).unwrap();
+    assert_eq!(successor(&old, &next, &d, &other).0, 0);
+    let marker = ledger.0.join(".ledger-lock");
+    symlink(&occupied, &marker).unwrap();
+    assert_eq!(reconcile(&ledger, &auth, &old, &next, &h).0, 2);
+    assert!(fs::symlink_metadata(&marker)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    fs::remove_file(&marker).unwrap();
+    let stage = ledger.0.join(format!(".ledger-stage-{}", "a".repeat(64)));
+    fs::write(&stage, b"private stage").unwrap();
+    fs::set_permissions(&stage, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(reconcile(&ledger, &auth, &old, &next, &h).0, 2);
+    assert_eq!(fs::read(&stage).unwrap(), b"private stage");
+}

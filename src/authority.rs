@@ -87,7 +87,7 @@ fn inventory(s: &Store) -> Result<(), Error> {
     }
     Ok(())
 }
-fn load(s: &Store) -> Result<State, Error> {
+pub(crate) fn load(s: &Store) -> Result<State, Error> {
     State::decode(&s.read(STATE).map_err(|_| Error::Store)?)
 }
 fn write(s: &Store, r: &State, replace: bool) -> Result<(), Error> {

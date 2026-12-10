@@ -171,7 +171,7 @@ fn publish(s: &Store, name: &str, bytes: &[u8]) -> Result<(), Error> {
     }
     Ok(())
 }
-fn load_anchor(s: &Store) -> Result<(String, String), Error> {
+pub(crate) fn load_anchor(s: &Store) -> Result<(String, String), Error> {
     let text = s.read(ANCHOR).map_err(store)?;
     let (p, k) = text.split_once('\n').ok_or(Error::Store)?;
     if !principal(p) {
@@ -322,8 +322,11 @@ pub struct Revision {
 }
 pub fn revision(path: &Path, p: &str) -> Result<Revision, Error> {
     let s = Store::open(path).map_err(store)?;
-    inventory(&s)?;
-    let (expected, key) = load_anchor(&s)?;
+    revision_store(&s, p)
+}
+pub(crate) fn revision_store(s: &Store, p: &str) -> Result<Revision, Error> {
+    inventory(s)?;
+    let (expected, key) = load_anchor(s)?;
     if expected != p {
         return Err(Error::Rejected);
     }
