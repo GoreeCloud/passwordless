@@ -36,3 +36,5 @@ See [PolicyVault](docs/POLICYVAULT.md) for bounded, conflict-aware owner-local p
 See [RecoveryGuard](docs/RECOVERYGUARD.md) for bounded read-only inspection of local security stores.
 
 RecoveryGuard supports exact-content SHA-256 receipts and comparison for quiescent local stores; these are not freshness or rollback proofs.
+
+See [TrustLedger](docs/TRUSTLEDGER.md) for hash-linked observations of the active local trust authority and independent head comparison.

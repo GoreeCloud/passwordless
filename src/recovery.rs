@@ -1,5 +1,5 @@
 //! Bounded read-only recovery inspection. No repair or authority decisions.
-use crate::{authority, local::Store, policy, policyvault, registry, trust};
+use crate::{authority, ledger, local::Store, policy, policyvault, registry, trust};
 use std::{io, os::unix::fs::MetadataExt, path::Path};
 const LIMIT: usize = 128;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -8,6 +8,7 @@ pub enum Kind {
     Registry,
     Authority,
     Trust,
+    Ledger,
 }
 impl Kind {
     pub fn parse(s: &str) -> Option<Self> {
@@ -16,6 +17,7 @@ impl Kind {
             "registry" => Some(Self::Registry),
             "authority" => Some(Self::Authority),
             "trust" => Some(Self::Trust),
+            "ledger" => Some(Self::Ledger),
             _ => None,
         }
     }
@@ -25,6 +27,7 @@ impl Kind {
             Self::Registry => "registry",
             Self::Authority => "authority",
             Self::Trust => "trust",
+            Self::Ledger => "ledger",
         }
     }
 }
@@ -46,6 +49,12 @@ fn pref(s: &str, p: &str) -> bool {
 fn classify(k: Kind, n: &str) -> Class {
     use Class::*;
     match k {
+        Kind::Ledger => match n {
+            "trust-ledger.conf" => Published,
+            ".ledger-lock" => Marker,
+            _ if pref(n, ".ledger-stage-") => Stage,
+            _ => Unknown,
+        },
         Kind::Policy => match n {
             "policy.conf" | "policy-vault.conf" => Published,
             ".policy-lock" | ".policy-save-pending" | ".policy-vault-pending" => Marker,
@@ -183,6 +192,7 @@ fn inspect_store(s: &Store, kind: Kind) -> io::Result<Report> {
             Kind::Registry => registry::diagnostic_record(s, n),
             Kind::Authority => authority::diagnostic_record(s),
             Kind::Trust => trust::diagnostic_record(s, n),
+            Kind::Ledger => ledger::diagnostic_record(s),
         };
         if valid {
             r.valid += 1;
@@ -191,7 +201,7 @@ fn inspect_store(s: &Store, kind: Kind) -> io::Result<Report> {
         }
     }
     r.complete = match kind {
-        Kind::Policy | Kind::Authority => r.published == 1,
+        Kind::Policy | Kind::Authority | Kind::Ledger => r.published == 1,
         Kind::Registry => r.published <= 32,
         Kind::Trust => r.published == 2,
     };
