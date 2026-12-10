@@ -22,3 +22,5 @@ See [DeviceRegistry and NonceGuard](docs/REGISTRY-NONCE.md) for owner-local enro
 See [TrustAnchor and CertGuard](docs/TRUST-CERT.md) for local CA/KRL snapshot and restricted certificate signature verification. No live SSH access.
 
 See [PassSSH](docs/PASS-SSH.md) for the explicit opt-in strict OpenSSH client profile and isolated real certificate authentication fixture. No managed live access yet.
+
+See [PassSigner](docs/PASS-SIGNER.md) for the ephemeral, development-only certificate issuer.

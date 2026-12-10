@@ -11,3 +11,5 @@ DeviceRegistry and NonceGuard: owner-nominated local key records, revocation, bo
 TrustAnchor and CertGuard: create-only owner-selected CA and KRL snapshots, restricted Ed25519 certificate signature verification with principal, validity and revocation checks against the supplied snapshot. No freshness or authorization.
 
 PassSSH development subset: strict client profile generator and real isolated OpenSSH certificate login regression fixture. No production connection or signing service.
+
+PassSigner development subset: fresh disposable CA per invocation, explicit public-key input, stored policy TTL ceiling and restricted certificate output; tested with isolated SSH and CertGuard. No production issuer or authorization.

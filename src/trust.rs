@@ -37,7 +37,7 @@ impl Error {
 fn store(_: io::Error) -> Error {
     Error::Store
 }
-fn principal(s: &str) -> bool {
+pub(crate) fn principal(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 64
         && s.bytes()
@@ -48,7 +48,7 @@ fn challenge(s: &str) -> bool {
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
-fn ca_key(input: &str) -> Result<String, Error> {
+pub(crate) fn ca_key(input: &str) -> Result<String, Error> {
     let (alg, _, canon) = credential::normalize(input, Kind::Key).map_err(|_| Error::Input)?;
     if alg != "ssh-ed25519"
         || !canon.strip_prefix("ssh-ed25519 ").is_some_and(|v| {
@@ -96,7 +96,7 @@ impl Drop for Scratch {
         let _ = fs::remove_dir(&self.0);
     }
 }
-fn command(program: &str) -> Command {
+pub(crate) fn command(program: &str) -> Command {
     let mut c = Command::new("/usr/bin/timeout");
     c.args(["--kill-after=1s", "3s", program])
         .env_clear()
@@ -107,7 +107,7 @@ fn command(program: &str) -> Command {
         .stderr(Stdio::null());
     c
 }
-fn run(mut cmd: Command, input: &[u8]) -> Result<String, Error> {
+pub(crate) fn run(mut cmd: Command, input: &[u8]) -> Result<String, Error> {
     let mut child = cmd.spawn().map_err(|_| Error::Unavailable)?;
     let wrote = child
         .stdin
@@ -253,7 +253,7 @@ fn profile(text: &str, p: &str) -> Result<(), Error> {
     }
     Ok(())
 }
-fn cert_profile(text: &str, p: &str) -> Result<(i64, i64), Error> {
+pub(crate) fn cert_profile(text: &str, p: &str) -> Result<(i64, i64), Error> {
     let (prefix, ext) = text.rsplit_once('\n').ok_or(Error::Profile)?; // trailing LF required
     if !ext.is_empty() {
         return Err(Error::Profile);

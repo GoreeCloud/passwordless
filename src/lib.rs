@@ -5,6 +5,7 @@ pub mod local;
 pub mod policy;
 pub mod proof;
 pub mod registry;
+pub mod signer;
 pub mod ssh_profile;
 pub mod trust;
 
