@@ -1,11 +1,12 @@
 #![forbid(unsafe_code)]
+use gc_passwordless::signer;
 use gc_passwordless::{
     assess, bounded_input, credential, local, migration_status, policy, proof, registry,
     ssh_profile, trust, CHECKS,
 };
 use std::{env, fs, io, process::ExitCode};
 
-const HELP: &str = "GoreeCloud Passwordless — owner-local development foundation\n\nUsage: gc-passwordless [--json] <status|doctor|capabilities|audit ssh-config|migrate --dry-run|policy default|policy check|device inspect|cert inspect|policy save DIR|policy show DIR|proof challenge|proof verify|device enroll DIR|device status DIR ID|device revoke DIR ID|nonce issue DIR ID SESSION TTL|nonce verify DIR ID SESSION|trust anchor DIR PRINCIPAL|trust krl DIR|trust status DIR|cert verify DIR PRINCIPAL CHALLENGE|ssh profile>\n       gc-passwordless --help | --version\n\nAudit and migration read an untrusted normalized sshd -T transcript from stdin.\nPolicy check and public credential inspection also read explicit stdin.\nPolicy save and registry operations write only explicit owner-local stores. No host changes, credential issuance, authentication or authorization.\n";
+const HELP: &str = "GoreeCloud Passwordless — owner-local development foundation\n\nUsage: gc-passwordless [--json] <status|doctor|capabilities|audit ssh-config|migrate --dry-run|policy default|policy check|device inspect|cert inspect|policy save DIR|policy show DIR|proof challenge|proof verify|device enroll DIR|device status DIR ID|device revoke DIR ID|nonce issue DIR ID SESSION TTL|nonce verify DIR ID SESSION|trust anchor DIR PRINCIPAL|trust krl DIR|trust status DIR|cert verify DIR PRINCIPAL CHALLENGE|ssh profile|signer fixture POLICY_DIR PRINCIPAL TTL>\n       gc-passwordless --help | --version\n\nAudit and migration read an untrusted normalized sshd -T transcript from stdin.\nPolicy check and public credential inspection also read explicit stdin.\nPolicy save and registry operations write only explicit owner-local stores. No host changes, production credential issuance, authentication or authorization. Signer fixture creates disposable CA certificates only.\n";
 
 fn presence(path: &str) -> &'static str {
     match fs::symlink_metadata(path) {
@@ -75,12 +76,43 @@ fn run() -> Result<(), u8> {
         ["capabilities"] => {
             if json {
                 println!(
-                    r#"{{"schema":1,"implemented":["status","doctor","capabilities","audit ssh-config","migrate --dry-run","policy default","policy check","device inspect","cert inspect","policy save DIR","policy show DIR","proof challenge","proof verify","device enroll DIR","device status DIR ID","device revoke DIR ID","nonce issue DIR ID SESSION TTL","nonce verify DIR ID SESSION","trust anchor DIR PRINCIPAL","trust krl DIR","trust status DIR","cert verify DIR PRINCIPAL CHALLENGE","ssh profile"],"credential_issuance":false,"host_mutation":false}}"#
+                    r#"{{"schema":1,"implemented":["status","doctor","capabilities","audit ssh-config","migrate --dry-run","policy default","policy check","device inspect","cert inspect","policy save DIR","policy show DIR","proof challenge","proof verify","device enroll DIR","device status DIR ID","device revoke DIR ID","nonce issue DIR ID SESSION TTL","nonce verify DIR ID SESSION","trust anchor DIR PRINCIPAL","trust krl DIR","trust status DIR","cert verify DIR PRINCIPAL CHALLENGE","ssh profile","signer fixture POLICY_DIR PRINCIPAL TTL"],"credential_issuance":false,"fixture_certificate_issuance":true,"host_mutation":false}}"#
                 );
             } else {
                 println!(
-                    "status, doctor, capabilities, audit ssh-config, migrate --dry-run, policy default, policy check, device inspect, cert inspect, policy save DIR, policy show DIR, proof challenge, proof verify, device enroll/status/revoke, nonce issue/verify, trust anchor/krl/status, cert verify, ssh profile"
+                    "status, doctor, capabilities, audit ssh-config, migrate --dry-run, policy default, policy check, device inspect, cert inspect, policy save DIR, policy show DIR, proof challenge, proof verify, device enroll/status/revoke, nonce issue/verify, trust anchor/krl/status, cert verify, ssh profile, signer fixture"
                 );
+            }
+        }
+        ["signer", "fixture", dir, principal, ttl] => {
+            let result = (|| {
+                let ttl = ttl.parse::<u32>().map_err(|_| signer::Error::Input)?;
+                let subject =
+                    bounded_input(io::stdin().lock()).map_err(|_| signer::Error::Input)?;
+                signer::issue(std::path::Path::new(dir), principal, ttl, &subject)
+            })();
+            match result {
+                Ok(v) => {
+                    if json {
+                        println!(
+                            r#"{{"schema":1,"status":"ephemeral_fixture_certificate_issued","ca_public_key":"{}","certificate":"{}","ttl_seconds":{},"production_authority":false,"authorized":false}}"#,
+                            v.ca, v.certificate, v.ttl
+                        );
+                    } else {
+                        println!("{}\n{}", v.ca, v.certificate);
+                    }
+                }
+                Err(e) => {
+                    if json {
+                        println!(
+                            r#"{{"schema":1,"status":"{}","authorized":false}}"#,
+                            e.label()
+                        );
+                    } else {
+                        eprintln!("Fixture issuer rejected: {}", e.label());
+                    }
+                    return Err(2);
+                }
             }
         }
         ["ssh", "profile"] => {

@@ -115,7 +115,53 @@ LogLevel ERROR
         connection("valid certificate after fixture reset",True)
         (d/"revoked").unlink()
         connection("missing revocation file",False)
-        print("13 isolated SSH scenarios passed; no network listener",flush=True)
+        revocations()
+        policy=d/"policy"
+        policy.mkdir(mode=0o700)
+        def invoke(args,data):
+            return subprocess.run([binary,*args],env=ENV,input=data,capture_output=True,timeout=20)
+        template=require([binary,"policy","default"])
+        assert invoke(["policy","save",str(policy)],template).returncode==0
+        public=(d/"client.pub").read_bytes()
+        def issue(principal=user,ttl="60",data=public,store=policy):
+            return invoke(["--json","signer","fixture",str(store),principal,ttl],data)
+        first=issue()
+        assert first.returncode==0
+        record=json.loads(first.stdout)
+        assert record["ttl_seconds"]==60 and record["production_authority"] is False and record["authorized"] is False
+        second=issue()
+        assert second.returncode==0 and json.loads(second.stdout)["ca_public_key"]!=record["ca_public_key"]
+        assert "PRIVATE KEY" not in first.stdout.decode()
+        (d/"ca.pub").write_text(record["ca_public_key"]+"\n")
+        (d/"client-cert.pub").write_text(record["certificate"]+"\n")
+        connection("PassSigner certificate accepted by isolated SSH",True)
+        trust=d/"trust"
+        trust.mkdir(mode=0o700)
+        assert invoke(["trust","anchor",str(trust),user],(d/"ca.pub").read_bytes()).returncode==0
+        assert invoke(["trust","krl",str(trust)],(d/"revoked").read_bytes()).returncode==0
+        challenge="a"*64
+        sig=subprocess.run([KEYGEN,"-Y","sign","-f",str(d/"client-cert.pub"),"-n","goreecloud-passwordless-cert-v1"],env=ENV,input=f"principal={user}\nchallenge={challenge}\n".encode(),capture_output=True,timeout=12,check=True).stdout
+        checked=invoke(["--json","cert","verify",str(trust),user,challenge],sig)
+        assert checked.returncode==0 and json.loads(checked.stdout)["authorized"] is False
+        print("PASS PassSigner and CertGuard interoperability",flush=True)
+        # New fixture CA is independent; its certificate is rejected by prior snapshot.
+        (d/"client-cert.pub").write_text(json.loads(second.stdout)["certificate"]+"\n")
+        connection("separate ephemeral CA certificate rejected",False)
+        for principal,ttl,data in [("*","60",public),("-option","60",public),(user,"59",public),(user,"901",public),(user,"60",b"ssh-ed25519 AAAA"),(user,"60",(d/"client").read_bytes())]:
+            r=issue(principal,ttl,data)
+            assert r.returncode==2 and "PRIVATE KEY" not in r.stdout.decode() and "PRIVATE KEY" not in r.stderr.decode()
+        print("PASS six rejected signer inputs",flush=True)
+        offline=d/"offline"
+        offline.mkdir(mode=0o700)
+        assert invoke(["policy","save",str(offline)],template.replace(b"offline_ttl_seconds=0",b"offline_ttl_seconds=60")).returncode==0
+        assert issue(store=offline).returncode==2
+        print("PASS offline policy rejected",flush=True)
+        short=d/"short"
+        short.mkdir(mode=0o700)
+        assert invoke(["policy","save",str(short)],template.replace(b"certificate_ttl_seconds=900",b"certificate_ttl_seconds=60")).returncode==0
+        assert issue(ttl="61",store=short).returncode==2
+        print("PASS stored policy TTL enforced",flush=True)
+        print("15 isolated SSH scenarios and signer input/independence checks passed; no network listener",flush=True)
 
 if __name__=="__main__":
     main(str(pathlib.Path(sys.argv[1]).resolve(strict=True)))
