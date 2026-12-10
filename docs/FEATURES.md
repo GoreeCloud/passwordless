@@ -35,3 +35,5 @@ FreshGuard development subset: random single-use checkpoint challenges with stor
 TrustLedger supports coordinated additive revocation with current-head/digest checks, dual locks, ledger-before-authority publication and fail-closed interruption handling. Legacy independent commands remain available.
 
 RecoveryGuard supports cross-store reconciliation with independently retained prior head, validated ledger tail and exact old/new snapshot digests; no repair authorization or additive proof.
+
+TrustProof development subset: independently retained old/new snapshot digests, restricted explicit Ed25519 KRL exact-set comparison and single nominated addition; no general KRL proof, freshness or authorization.

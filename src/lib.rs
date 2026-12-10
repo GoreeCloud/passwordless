@@ -14,6 +14,7 @@ pub mod registry;
 pub mod signer;
 pub mod ssh_profile;
 pub mod trust;
+mod trustproof;
 
 pub const INPUT_LIMIT: usize = 65_536;
 pub const CHECKS: [&str; 5] = [
