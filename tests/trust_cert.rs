@@ -2670,7 +2670,7 @@ fn recoverytoken_expired_and_boot_mismatch() {
     verify[11] = token_nonce(&m);
     let file = t.0.join("recoverytoken.conf");
     let orig = fs::read_to_string(&file).unwrap();
-    let boot = orig.lines().nth(2).unwrap();
+    let boot = orig.lines().find(|s| s.starts_with("boot=")).unwrap();
     let sub = if boot == "boot=00000000-0000-0000-0000-000000000000" {
         "boot=11111111-1111-1111-1111-111111111111"
     } else {
@@ -2678,4 +2678,267 @@ fn recoverytoken_expired_and_boot_mismatch() {
     };
     fs::write(&file, orig.replace(boot, sub)).unwrap();
     assert!(cli(&verify, &payload).1.contains("guard_challenge_expired"));
+}
+
+#[test]
+fn recoveryjournal_records_outcomes_and_legacy_state() {
+    let (old, _k, a, l, new, user, signer, h, od, nd) = approve_fixture();
+    let t = Temp::new();
+    let key = fs::read(user.with_extension("pub")).unwrap();
+    let pin = fresh_pin(&signer);
+    let issue = [
+        "recover",
+        "token-issue",
+        t.path(),
+        l.path(),
+        a.path(),
+        old.path(),
+        new.path(),
+        &h,
+        &od,
+        &nd,
+        &pin,
+        "120",
+    ];
+    let (c, m) = cli(&issue, &key);
+    assert_eq!(c, 0, "{m}");
+    let file = t.0.join("recoverytoken.conf");
+    // Simulate existing PR21 active record: the new binary accepts legacy
+    // state and creates history only for the observed active challenge.
+    let bytes = fs::read_to_string(&file).unwrap();
+    fs::write(&file, bytes.split_once("state\n").unwrap().1).unwrap();
+    let (c, m2) = cli(&issue, &key);
+    assert_eq!(c, 0, "{m2}");
+    let status = || {
+        let (c, o) = cli(&["--json", "recover", "token-status", t.path()], b"");
+        assert_eq!(c, 0, "{o}");
+        o
+    };
+    let o = status();
+    assert!(
+        o.contains("\"entries\":2")
+            && o.contains("\"superseded\":1")
+            && o.contains("\"latest\":\"active\"")
+    );
+    assert!(!o.contains(token_nonce(&m)) && !o.contains(&pin));
+    let verify = [
+        "recover",
+        "token-verify",
+        t.path(),
+        l.path(),
+        a.path(),
+        old.path(),
+        new.path(),
+        &h,
+        &od,
+        &nd,
+        token_nonce(&m2),
+    ];
+    let mut payload = key.clone();
+    payload.extend(fresh_payload(&signer, &m2, TOKEN_NS));
+    assert_eq!(cli(&verify, &payload).0, 0);
+    let o = status();
+    assert!(o.contains("\"verified\":1") && o.contains("\"latest\":\"verified\""));
+    let (c, m3) = cli(&issue, &key);
+    assert_eq!(c, 0);
+    let mut verify = verify;
+    verify[10] = token_nonce(&m3);
+    assert_eq!(cli(&verify, b"invalid").0, 2);
+    let o = status();
+    assert!(
+        o.contains("\"entries\":3") && o.contains("\"rejected\":1") && o.contains("\"verified\":1")
+    );
+}
+#[test]
+fn recoveryjournal_pending_and_capacity_fail_closed() {
+    let (old, _k, a, l, new, user, signer, h, od, nd) = approve_fixture();
+    let t = Temp::new();
+    let key = fs::read(user.with_extension("pub")).unwrap();
+    let pin = fresh_pin(&signer);
+    let issue = [
+        "recover",
+        "token-issue",
+        t.path(),
+        l.path(),
+        a.path(),
+        old.path(),
+        new.path(),
+        &h,
+        &od,
+        &nd,
+        &pin,
+        "120",
+    ];
+    let (c, m) = cli(&issue, &key);
+    assert_eq!(c, 0);
+    let file = t.0.join("recoverytoken.conf");
+    let orig = fs::read_to_string(&file).unwrap();
+    // Model an interruption after durable consumption and before outcome write.
+    let history = orig
+        .split_once("state\n")
+        .unwrap()
+        .0
+        .replace(" active\n", " consumed_pending\n");
+    let pending = format!("{history}state\nschema=1\ninactive=true\n");
+    fs::write(&file, &pending).unwrap();
+    let (c, o) = cli(&["--json", "recover", "token-status", t.path()], b"");
+    assert_eq!(c, 2, "{o}");
+    assert!(o.contains("consumed_pending"));
+    assert_eq!(
+        cli(&["recover", "receipt", "recoverytoken", t.path()], b"").0,
+        2
+    );
+    let mut payload = key.clone();
+    payload.extend(fresh_payload(&signer, &m, TOKEN_NS));
+    assert_eq!(
+        cli(
+            &[
+                "recover",
+                "token-verify",
+                t.path(),
+                l.path(),
+                a.path(),
+                old.path(),
+                new.path(),
+                &h,
+                &od,
+                &nd,
+                token_nonce(&m)
+            ],
+            &payload
+        )
+        .0,
+        2
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), pending);
+    assert!(t.0.join(".recoverytoken-lock").exists());
+    // Separate synthetic full journal; no existing production evidence modified.
+    let full = Temp::new();
+    let mut bytes = String::from("recovery-journal=1\n");
+    for i in 0..64 {
+        bytes.push_str(&format!(
+            "entry={i:064x} {} {} rejected\n",
+            "a".repeat(64),
+            pin
+        ));
+    }
+    bytes.push_str("state\nschema=1\ninactive=true\n");
+    let f = full.0.join("recoverytoken.conf");
+    fs::write(&f, &bytes).unwrap();
+    fs::set_permissions(&f, fs::Permissions::from_mode(0o600)).unwrap();
+    let mut issue = issue;
+    issue[2] = full.path();
+    assert_eq!(cli(&issue, &key).0, 2);
+    assert_eq!(fs::read_to_string(&f).unwrap(), bytes);
+    assert!(!full.0.join(".recoverytoken-lock").exists());
+}
+#[test]
+fn recoveryreview_rejects_prior_revoked_reviewer_and_ca() {
+    let (empty, k, ca, user) = empty_setup();
+    let old = Temp::new();
+    let next = Temp::new();
+    let a = Temp::new();
+    let l = Temp::new();
+    let reviewer = k.key("prior-revoked");
+    assert_eq!(successor(&empty, &old, &revision(&empty).0, &reviewer).0, 0);
+    let (_, od, _) = auth_init(&a, &old);
+    let h = ledger_init(&l, &a, &old);
+    let file = a.0.join("authority.conf");
+    let original = fs::read(&file).unwrap();
+    assert_eq!(coordinated_revoke(&l, &a, &old, &next, &h, &od, &user).0, 0);
+    let (nd, _) = revision(&next);
+    fs::write(file, original).unwrap();
+    for f in [a.0.join(".authority-lock"), l.0.join(".ledger-lock")] {
+        fs::write(&f, b"fixture").unwrap();
+        fs::set_permissions(&f, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let key = fs::read(user.with_extension("pub")).unwrap();
+    let n = "d".repeat(64);
+    let (c, m) = cli(
+        &[
+            "recover",
+            "prepare",
+            l.path(),
+            a.path(),
+            old.path(),
+            next.path(),
+            &h,
+            &od,
+            &nd,
+            &n,
+            "120",
+        ],
+        &key,
+    );
+    assert_eq!(c, 0, "{m}");
+    for signer in [&reviewer, &ca, &user] {
+        let pin = fresh_pin(signer);
+        let mut p = key.clone();
+        p.extend(fresh_payload(signer, &m, APPROVE_NS));
+        assert_eq!(
+            cli(
+                &[
+                    "recover",
+                    "verify",
+                    l.path(),
+                    a.path(),
+                    old.path(),
+                    next.path(),
+                    &h,
+                    &od,
+                    &nd,
+                    &n,
+                    &pin
+                ],
+                &p
+            )
+            .0,
+            2
+        );
+    }
+    let t = Temp::new();
+    let pin = fresh_pin(&reviewer);
+    let (c, m) = cli(
+        &[
+            "recover",
+            "token-issue",
+            t.path(),
+            l.path(),
+            a.path(),
+            old.path(),
+            next.path(),
+            &h,
+            &od,
+            &nd,
+            &pin,
+            "120",
+        ],
+        &key,
+    );
+    assert_eq!(c, 0);
+    let mut p = key.clone();
+    p.extend(fresh_payload(&reviewer, &m, TOKEN_NS));
+    assert_eq!(
+        cli(
+            &[
+                "recover",
+                "token-verify",
+                t.path(),
+                l.path(),
+                a.path(),
+                old.path(),
+                next.path(),
+                &h,
+                &od,
+                &nd,
+                token_nonce(&m)
+            ],
+            &p
+        )
+        .0,
+        2
+    );
+    assert!(cli(&["--json", "recover", "token-status", t.path()], b"")
+        .1
+        .contains("\"rejected\":1"));
 }

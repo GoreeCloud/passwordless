@@ -52,3 +52,5 @@ See [TrustProof](docs/TRUSTPROOF.md) for independently checkable explicit-Ed2551
 See [RecoveryApprove](docs/RECOVERYAPPROVE.md) for signed forward-recovery review evidence; no repair execution.
 
 See [RecoveryToken](docs/RECOVERYTOKEN.md) for durable single-use signed recovery review challenges; no repair execution.
+
+See [RecoveryJournal](docs/RECOVERYJOURNAL.md) for bounded durable review outcome history and reviewer revocation checks.

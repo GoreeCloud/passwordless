@@ -76,6 +76,35 @@ pub(crate) fn nominated(raw: &[u8; 32], canonical: &str) -> Result<bool, Error> 
     let encoded = crate::trust::run(crate::trust::command("/usr/bin/base64"), &blob)?;
     Ok(format!("ssh-ed25519 {encoded}") == canonical)
 }
+// A canonical bare Ed25519 key is a fixed 51-byte SSH wire blob;
+// its base64 encoding is exactly 68 unpadded characters.
+pub(crate) fn raw_key(canonical: &str) -> Result<[u8; 32], Error> {
+    let encoded = canonical
+        .strip_prefix("ssh-ed25519 ")
+        .and_then(|s| s.strip_suffix('\n'))
+        .ok_or(Error::Profile)?;
+    if encoded.len() != 68 {
+        return Err(Error::Profile);
+    }
+    let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut blob = Vec::with_capacity(51);
+    for chunk in encoded.as_bytes().chunks_exact(4) {
+        let mut n = 0u32;
+        for b in chunk {
+            n = (n << 6) | alphabet.iter().position(|v| v == b).ok_or(Error::Profile)? as u32;
+        }
+        blob.extend_from_slice(&n.to_be_bytes()[1..]);
+    }
+    let mut wire = Wire(&blob);
+    if wire.string()? != b"ssh-ed25519" {
+        return Err(Error::Profile);
+    }
+    let raw = wire.string()?.try_into().map_err(|_| Error::Profile)?;
+    if !wire.empty() {
+        return Err(Error::Profile);
+    }
+    Ok(raw)
+}
 #[cfg(test)]
 mod tests {
     use super::*;

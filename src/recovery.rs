@@ -369,6 +369,7 @@ pub(crate) struct ApprovalEvidence<'a> {
     pub old_digest: &'a str,
     pub new_digest: &'a str,
     pub key: &'a str,
+    pub reviewer: Option<&'a str>,
 }
 pub(crate) fn approval_evidence(
     ledger_path: &Path,
@@ -476,6 +477,7 @@ fn reconcile_inner(
             e.old_digest,
             e.new_digest,
             &key,
+            e.reviewer,
         )
         .map_err(|_| refused())?;
         let pin = crate::fresh::key_id(&key).map_err(|_| refused())?;
