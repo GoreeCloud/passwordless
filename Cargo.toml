@@ -1,0 +1,10 @@
+[package]
+name = "gc-passwordless"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "Apache-2.0"
+description = "Read-only foundation for GoreeCloud Passwordless"
+
+[profile.release]
+strip = true
