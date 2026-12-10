@@ -7,3 +7,5 @@ See LOCAL-POLICY.md for advisory policy and public credential inspection limits;
 Owner-local create-only policy save/show and detached Ed25519 signature verification against a supplied challenge/key are implemented development subsets; neither authorizes access or establishes freshness. See LOCAL-STATE-PROOF.md.
 
 DeviceRegistry and NonceGuard: owner-nominated local key records, revocation, boot-scoped expiring single-use challenges and signature verification against stored key. No authenticated session, identity proof or access grant.
+
+TrustAnchor and CertGuard: create-only owner-selected CA and KRL snapshots, restricted Ed25519 certificate signature verification with principal, validity and revocation checks against the supplied snapshot. No freshness or authorization.

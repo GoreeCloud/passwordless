@@ -75,7 +75,7 @@ fn parse(input: &str) -> Result<(&str, String, &str), Error> {
     validate_signature(sig)?;
     Ok((challenge, key, sig))
 }
-fn validate_signature(sig: &str) -> Result<(), Error> {
+pub(crate) fn validate_signature(sig: &str) -> Result<(), Error> {
     if sig.len() > 16_384 {
         return Err(Error::Input);
     }

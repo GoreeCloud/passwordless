@@ -18,3 +18,5 @@ See [local policy and credential inspection](docs/LOCAL-POLICY.md) for the safet
 See [owner-local policy and signature verification](docs/LOCAL-STATE-PROOF.md) for new development-only commands.
 
 See [DeviceRegistry and NonceGuard](docs/REGISTRY-NONCE.md) for owner-local enrolled keys and single-use challenge verification; no authentication or authorization.
+
+See [TrustAnchor and CertGuard](docs/TRUST-CERT.md) for local CA/KRL snapshot and restricted certificate signature verification. No live SSH access.
