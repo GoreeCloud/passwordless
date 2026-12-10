@@ -1,5 +1,5 @@
 //! Bounded read-only recovery inspection. No repair or authority decisions.
-use crate::{authority, ledger, local::Store, policy, policyvault, registry, trust};
+use crate::{authority, freshguard, ledger, local::Store, policy, policyvault, registry, trust};
 use std::{io, os::unix::fs::MetadataExt, path::Path};
 const LIMIT: usize = 128;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -9,6 +9,7 @@ pub enum Kind {
     Authority,
     Trust,
     Ledger,
+    FreshGuard,
 }
 impl Kind {
     pub fn parse(s: &str) -> Option<Self> {
@@ -18,6 +19,7 @@ impl Kind {
             "authority" => Some(Self::Authority),
             "trust" => Some(Self::Trust),
             "ledger" => Some(Self::Ledger),
+            "freshguard" => Some(Self::FreshGuard),
             _ => None,
         }
     }
@@ -28,6 +30,7 @@ impl Kind {
             Self::Authority => "authority",
             Self::Trust => "trust",
             Self::Ledger => "ledger",
+            Self::FreshGuard => "freshguard",
         }
     }
 }
@@ -49,6 +52,12 @@ fn pref(s: &str, p: &str) -> bool {
 fn classify(k: Kind, n: &str) -> Class {
     use Class::*;
     match k {
+        Kind::FreshGuard => match n {
+            "freshguard.conf" => Published,
+            ".freshguard-lock" => Marker,
+            _ if pref(n, ".freshguard-stage-") => Stage,
+            _ => Unknown,
+        },
         Kind::Ledger => match n {
             "trust-ledger.conf" => Published,
             ".ledger-lock" => Marker,
@@ -193,6 +202,7 @@ fn inspect_store(s: &Store, kind: Kind) -> io::Result<Report> {
             Kind::Authority => authority::diagnostic_record(s),
             Kind::Trust => trust::diagnostic_record(s, n),
             Kind::Ledger => ledger::diagnostic_record(s),
+            Kind::FreshGuard => freshguard::diagnostic_record(s),
         };
         if valid {
             r.valid += 1;
@@ -201,7 +211,7 @@ fn inspect_store(s: &Store, kind: Kind) -> io::Result<Report> {
         }
     }
     r.complete = match kind {
-        Kind::Policy | Kind::Authority | Kind::Ledger => r.published == 1,
+        Kind::Policy | Kind::Authority | Kind::Ledger | Kind::FreshGuard => r.published == 1,
         Kind::Registry => r.published <= 32,
         Kind::Trust => r.published == 2,
     };

@@ -11,3 +11,5 @@ Exit 0 means no observed obstruction; exit 2 means inspection refused, changed, 
 Registry transaction acquisition and inventory failures now retain the operation marker. Normal completed operations and non-storage application rejections still release it. This prevents automatic destructor cleanup from erasing evidence of an indeterminate operation. A filesystem error during final marker removal/sync remains indeterminate; actual crash/power-loss qualification is not claimed. Preserve evidence and independently verify the current state rather than removing locks based on a receipt.
 
 TrustLedger is now a fifth supported RecoveryGuard store kind; ledger records are validated through the complete chain parser.
+
+RecoveryGuard supports freshguard as a sixth store kind, including structural validation of the active or inactive record. Inspection does not prove challenge freshness or permission to restore consumed state.

@@ -1434,3 +1434,287 @@ fn fresh_unsafe_or_interrupted_store_refused() {
         2
     );
 }
+
+fn guard_issue(
+    g: &Temp,
+    l: &Temp,
+    a: &Temp,
+    s: &Temp,
+    h: &str,
+    pin: &str,
+    ttl: &str,
+) -> (i32, String) {
+    cli(
+        &[
+            "guard",
+            "issue",
+            g.path(),
+            l.path(),
+            a.path(),
+            s.path(),
+            h,
+            pin,
+            ttl,
+        ],
+        b"",
+    )
+}
+fn guard_verify(
+    g: &Temp,
+    l: &Temp,
+    a: &Temp,
+    s: &Temp,
+    h: &str,
+    n: &str,
+    payload: &[u8],
+) -> (i32, String) {
+    cli(
+        &[
+            "--json",
+            "guard",
+            "verify",
+            g.path(),
+            l.path(),
+            a.path(),
+            s.path(),
+            h,
+            n,
+        ],
+        payload,
+    )
+}
+fn guard_nonce(m: &str) -> &str {
+    m.lines().nth(5).unwrap().strip_prefix("nonce=").unwrap()
+}
+const GUARD_NS: &str = "goreecloud-passwordless-freshguard-v1";
+#[test]
+fn guard_single_use_context_and_replacement() {
+    let (snap, k, _ca, _user) = empty_setup();
+    let auth = Temp::new();
+    let ledger = Temp::new();
+    let g = Temp::new();
+    let signer = k.key("checkpoint-signer");
+    auth_init(&auth, &snap);
+    let h = ledger_init(&ledger, &auth, &snap);
+    let pin = fresh_pin(&signer);
+    let (c, m) = guard_issue(&g, &ledger, &auth, &snap, &h, &pin, "120");
+    assert_eq!(c, 0, "{m}");
+    let n = guard_nonce(&m);
+    let payload = fresh_payload(&signer, &m, GUARD_NS);
+    assert_eq!(
+        guard_verify(&g, &ledger, &auth, &snap, &h, &"a".repeat(64), &payload).0,
+        2
+    );
+    assert_eq!(
+        guard_verify(&g, &ledger, &auth, &snap, &"b".repeat(64), n, &payload).0,
+        2
+    );
+    assert_eq!(
+        fresh_verify(&ledger, &auth, &snap, &h, n, &pin, &payload).0,
+        2
+    );
+    let (c, o) = guard_verify(&g, &ledger, &auth, &snap, &h, n, &payload);
+    assert_eq!(c, 0, "{o}");
+    assert!(o.contains("\"single_use_consumed\":true") && o.contains("\"authorized\":false"));
+    assert!(guard_verify(&g, &ledger, &auth, &snap, &h, n, &payload)
+        .1
+        .contains("guard_challenge_not_active"));
+    let (c, m2) = guard_issue(&g, &ledger, &auth, &snap, &h, &pin, "120");
+    assert_eq!(c, 0);
+    let (c, m3) = guard_issue(&g, &ledger, &auth, &snap, &h, &pin, "120");
+    assert_eq!(c, 0);
+    assert_ne!(guard_nonce(&m2), guard_nonce(&m3));
+    assert_eq!(
+        guard_verify(
+            &g,
+            &ledger,
+            &auth,
+            &snap,
+            &h,
+            guard_nonce(&m2),
+            &fresh_payload(&signer, &m2, GUARD_NS)
+        )
+        .0,
+        2
+    );
+    assert_eq!(
+        guard_verify(
+            &g,
+            &ledger,
+            &auth,
+            &snap,
+            &h,
+            guard_nonce(&m3),
+            &fresh_payload(&signer, &m3, GUARD_NS)
+        )
+        .0,
+        0
+    );
+}
+#[test]
+fn guard_bad_attempts_consume_and_exact_message() {
+    let (snap, k, _ca, _user) = empty_setup();
+    let auth = Temp::new();
+    let ledger = Temp::new();
+    let g = Temp::new();
+    let signer = k.key("checkpoint-signer");
+    let other = k.key("other");
+    auth_init(&auth, &snap);
+    let h = ledger_init(&ledger, &auth, &snap);
+    let pin = fresh_pin(&signer);
+    for mode in 0..4 {
+        let (c, m) = guard_issue(&g, &ledger, &auth, &snap, &h, &pin, "120");
+        assert_eq!(c, 0, "{m}");
+        let n = guard_nonce(&m);
+        let good = fresh_payload(&signer, &m, GUARD_NS);
+        let bad = match mode {
+            0 => b"malformed armor".to_vec(),
+            1 => fresh_payload(&other, &m, GUARD_NS),
+            2 => fresh_payload(&signer, &m, FRESH_NS),
+            _ => {
+                let old = m
+                    .lines()
+                    .last()
+                    .unwrap()
+                    .strip_prefix("expires=")
+                    .unwrap()
+                    .parse::<u64>()
+                    .unwrap();
+                let changed = m.replace(
+                    &format!("expires={old}\n"),
+                    &format!("expires={}\n", old + 1),
+                );
+                fresh_payload(&signer, &changed, GUARD_NS)
+            }
+        };
+        assert_eq!(guard_verify(&g, &ledger, &auth, &snap, &h, n, &bad).0, 2);
+        assert!(guard_verify(&g, &ledger, &auth, &snap, &h, n, &good)
+            .1
+            .contains("guard_challenge_not_active"));
+    }
+}
+#[test]
+fn guard_expiry_concurrency_and_recovery() {
+    let (snap, k, _ca, _user) = empty_setup();
+    let auth = Temp::new();
+    let ledger = Temp::new();
+    let g = Temp::new();
+    let signer = k.key("checkpoint-signer");
+    auth_init(&auth, &snap);
+    let h = ledger_init(&ledger, &auth, &snap);
+    let pin = fresh_pin(&signer);
+    for ttl in ["0", "121"] {
+        assert_eq!(guard_issue(&g, &ledger, &auth, &snap, &h, &pin, ttl).0, 2);
+    }
+    let (c, m) = guard_issue(&g, &ledger, &auth, &snap, &h, &pin, "1");
+    assert_eq!(c, 0, "{m}");
+    let n = guard_nonce(&m);
+    let sig = fresh_payload(&signer, &m, GUARD_NS);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    assert!(guard_verify(&g, &ledger, &auth, &snap, &h, n, &sig)
+        .1
+        .contains("guard_challenge_expired"));
+    let (c, m) = guard_issue(&g, &ledger, &auth, &snap, &h, &pin, "120");
+    assert_eq!(c, 0);
+    let n = guard_nonce(&m);
+    let sig = fresh_payload(&signer, &m, GUARD_NS);
+    let receipt = || {
+        let (c, o) = cli(&["recover", "receipt", "freshguard", g.path()], b"");
+        assert_eq!(c, 0, "{o}");
+        o
+    };
+    let before = receipt();
+    let run = || guard_verify(&g, &ledger, &auth, &snap, &h, n, &sig);
+    let (x, y) = std::thread::scope(|s| {
+        let x = s.spawn(run);
+        let y = s.spawn(run);
+        (x.join().unwrap(), y.join().unwrap())
+    });
+    assert!(matches!((x.0, y.0), (0, 2) | (2, 0)));
+    assert_ne!(receipt(), before);
+    let lock = g.0.join(".freshguard-lock");
+    fs::write(&lock, b"interrupted").unwrap();
+    fs::set_permissions(&lock, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(guard_issue(&g, &ledger, &auth, &snap, &h, &pin, "120").0, 2);
+    assert_eq!(
+        cli(&["recover", "receipt", "freshguard", g.path()], b"").0,
+        2
+    );
+    assert!(cli(
+        &["--json", "recover", "inspect", "freshguard", g.path()],
+        b""
+    )
+    .1
+    .contains("operation_present_or_interrupted"));
+    assert!(lock.exists());
+}
+#[test]
+fn guard_stale_revision_and_boot_mismatch() {
+    let (old, k, _ca, _user) = empty_setup();
+    let auth = Temp::new();
+    let ledger = Temp::new();
+    let g = Temp::new();
+    let next = Temp::new();
+    let signer = k.key("checkpoint-signer");
+    let other = k.key("revoked");
+    let (_, d, _) = auth_init(&auth, &old);
+    let h = ledger_init(&ledger, &auth, &old);
+    let pin = fresh_pin(&signer);
+    let (c, m) = guard_issue(&g, &ledger, &auth, &old, &h, &pin, "120");
+    assert_eq!(c, 0);
+    let n = guard_nonce(&m);
+    let sig = fresh_payload(&signer, &m, GUARD_NS);
+    let file = g.0.join("freshguard.conf");
+    let orig = fs::read_to_string(&file).unwrap();
+    let boot = orig.lines().nth(2).unwrap();
+    let substitute = if boot == "boot=00000000-0000-0000-0000-000000000000" {
+        "boot=11111111-1111-1111-1111-111111111111"
+    } else {
+        "boot=00000000-0000-0000-0000-000000000000"
+    };
+    fs::write(&file, orig.replace(boot, substitute)).unwrap();
+    assert!(guard_verify(&g, &ledger, &auth, &old, &h, n, &sig)
+        .1
+        .contains("guard_challenge_expired"));
+    let (c, m) = guard_issue(&g, &ledger, &auth, &old, &h, &pin, "120");
+    assert_eq!(c, 0);
+    let n = guard_nonce(&m);
+    let sig = fresh_payload(&signer, &m, GUARD_NS);
+    assert_eq!(auth_revoke(&auth, &old, &next, &d, &other).0, 0);
+    assert_eq!(guard_verify(&g, &ledger, &auth, &old, &h, n, &sig).0, 2);
+    assert!(guard_verify(&g, &ledger, &auth, &old, &h, n, &sig)
+        .1
+        .contains("guard_challenge_not_active"));
+    assert_eq!(guard_issue(&g, &ledger, &auth, &next, &h, &pin, "120").0, 2);
+    assert_eq!(
+        cli(
+            &[
+                "ledger",
+                "append",
+                ledger.path(),
+                auth.path(),
+                next.path(),
+                &h
+            ],
+            b""
+        )
+        .0,
+        0
+    );
+    let (new, _, _) = ledger_head(&ledger);
+    let (c, m) = guard_issue(&g, &ledger, &auth, &next, &new, &pin, "120");
+    assert_eq!(c, 0);
+    assert_eq!(
+        guard_verify(
+            &g,
+            &ledger,
+            &auth,
+            &next,
+            &new,
+            guard_nonce(&m),
+            &fresh_payload(&signer, &m, GUARD_NS)
+        )
+        .0,
+        0
+    );
+}

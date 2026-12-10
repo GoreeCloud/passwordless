@@ -5,6 +5,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 pub const NAMESPACE: &str = "goreecloud-passwordless-trustfresh-v1";
+pub(crate) const GUARD_NAMESPACE: &str = "goreecloud-passwordless-freshguard-v1";
 const MAX_TTL: u64 = 300;
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
@@ -91,20 +92,44 @@ fn message(
     nonce: &str,
     issued: u64,
     expires: u64,
+    namespace: &str,
 ) -> String {
-    format!("goreecloud-passwordless-trustfresh-v1\nauthority={}\nversion={}\nsnapshot={}\nhead={}\nnonce={nonce}\nissued={issued}\nexpires={expires}\n",a.id,a.version,a.digest,l.head)
+    format!("{namespace}\nauthority={}\nversion={}\nsnapshot={}\nhead={}\nnonce={nonce}\nissued={issued}\nexpires={expires}\n",a.id,a.version,a.digest,l.head)
 }
 pub fn prepare(c: &Context<'_>, ttl: u64) -> Result<String, Error> {
+    prepare_inner(c, ttl, NAMESPACE)
+}
+pub(crate) fn prepare_guard(c: &Context<'_>, ttl: u64) -> Result<String, Error> {
+    prepare_inner(c, ttl, GUARD_NAMESPACE)
+}
+fn prepare_inner(c: &Context<'_>, ttl: u64, namespace: &str) -> Result<String, Error> {
     if !(1..=MAX_TTL).contains(&ttl) {
         return Err(Error::Input);
     }
     c.observe(|a, l| {
         let issued = now()?;
         let expires = issued.checked_add(ttl).ok_or(Error::Time)?;
-        Ok(message(a, l, c.nonce, issued, expires))
+        Ok(message(a, l, c.nonce, issued, expires, namespace))
     })
 }
 pub fn verify(c: &Context<'_>, expected_pin: &str, input: &str) -> Result<(), Error> {
+    verify_inner(c, expected_pin, input, NAMESPACE, None)
+}
+pub(crate) fn verify_guard(
+    c: &Context<'_>,
+    expected_pin: &str,
+    input: &str,
+    message: &str,
+) -> Result<(), Error> {
+    verify_inner(c, expected_pin, input, GUARD_NAMESPACE, Some(message))
+}
+fn verify_inner(
+    c: &Context<'_>,
+    expected_pin: &str,
+    input: &str,
+    namespace: &'static str,
+    exact: Option<&str>,
+) -> Result<(), Error> {
     if !hex(expected_pin) || input.len() > 24576 {
         return Err(Error::Input);
     }
@@ -123,12 +148,14 @@ pub fn verify(c: &Context<'_>, expected_pin: &str, input: &str) -> Result<(), Er
     let expires = number(fields[7].strip_prefix("expires=").ok_or(Error::Input)?)?;
     let supplied = fields.join("\n") + "\n";
     c.observe(|a, l| {
-        if supplied != message(a, l, c.nonce, issued, expires) {
+        if supplied != message(a, l, c.nonce, issued, expires, namespace)
+            || exact.is_some_and(|m| m != supplied)
+        {
             return Err(Error::Context);
         }
         let start = now()?;
         time_window(issued, expires, start)?;
-        proof::verify_message(&key, &supplied, signature, NAMESPACE)
+        proof::verify_message(&key, &supplied, signature, namespace)
             .map_err(|_| Error::Signature)?;
         let end = now()?;
         if end < start {
