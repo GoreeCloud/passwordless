@@ -10,6 +10,7 @@ pub mod policy;
 pub mod policyvault;
 pub mod proof;
 pub mod recovery;
+pub mod recoveryapprove;
 pub mod registry;
 pub mod signer;
 pub mod ssh_profile;

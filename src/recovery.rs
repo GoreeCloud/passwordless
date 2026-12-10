@@ -348,6 +348,40 @@ pub fn reconcile(
     new_path: &Path,
     head: &str,
 ) -> io::Result<Reconciliation> {
+    reconcile_inner(ledger_path, authority_path, old_path, new_path, head, None).map(|(r, _)| r)
+}
+pub(crate) struct ApprovalEvidence<'a> {
+    pub old_digest: &'a str,
+    pub new_digest: &'a str,
+    pub key: &'a str,
+}
+pub(crate) fn approval_evidence(
+    ledger_path: &Path,
+    authority_path: &Path,
+    old_path: &Path,
+    new_path: &Path,
+    head: &str,
+    evidence: &ApprovalEvidence<'_>,
+) -> io::Result<String> {
+    reconcile_inner(
+        ledger_path,
+        authority_path,
+        old_path,
+        new_path,
+        head,
+        Some(evidence),
+    )?
+    .1
+    .ok_or_else(refused)
+}
+fn reconcile_inner(
+    ledger_path: &Path,
+    authority_path: &Path,
+    old_path: &Path,
+    new_path: &Path,
+    head: &str,
+    evidence: Option<&ApprovalEvidence<'_>>,
+) -> io::Result<(Reconciliation, Option<String>)> {
     if !hex(head) {
         return Err(refused());
     }
@@ -411,16 +445,60 @@ pub fn reconcile(
         (false, true, false, true, true) => "successor_aligned",
         _ => "context_mismatch",
     };
+    let binding = if let Some(e) = evidence {
+        if status != "ledger_ahead" || a.markers() != 1 || l.markers() != 1 || !prior_head_matched {
+            return Err(refused());
+        }
+        let next = candidate.as_ref().ok_or_else(refused)?;
+        if prior.digest != e.old_digest || next.digest != e.new_digest {
+            return Err(refused());
+        }
+        let key = trust::ca_key(e.key).map_err(|_| refused())?;
+        trust::prove_store(
+            &old.store,
+            &new.store,
+            &auth.principal,
+            e.old_digest,
+            e.new_digest,
+            &key,
+        )
+        .map_err(|_| refused())?;
+        let pin = crate::fresh::key_id(&key).map_err(|_| refused())?;
+        let mut frame=format!("goreecloud-passwordless-recovery-evidence-v1\nauthority={}\nprior_head={head}\nnext_head={}\nold={}\nnew={}\nrevoked={pin}\n",auth.id,last.hash,prior.digest,next.digest);
+        for o in all {
+            let (dev, ino) = o.store.identity()?;
+            frame.push_str(&format!("{}={}:{}:{}\n", o.kind.label(), dev, ino, o.hash));
+            for marker in o.before.iter().filter(|e| e.class == Class::Marker) {
+                for v in marker.stamp {
+                    frame.push_str(&format!("{v}\n"));
+                }
+            }
+        }
+        let result = trust::run(trust::command("/usr/bin/sha256sum"), frame.as_bytes())
+            .map_err(|_| refused())?;
+        Some(
+            result
+                .strip_suffix("  -\n")
+                .filter(|v| hex(v))
+                .ok_or_else(refused)?
+                .to_owned(),
+        )
+    } else {
+        None
+    };
     for o in all {
         if !o.stable()? {
             return Err(refused());
         }
     }
-    Ok(Reconciliation {
-        status,
-        authority_marker: a.markers() != 0,
-        ledger_marker: l.markers() != 0,
-        successor_present: candidate.is_some(),
-        prior_head_matched,
-    })
+    Ok((
+        Reconciliation {
+            status,
+            authority_marker: a.markers() != 0,
+            ledger_marker: l.markers() != 0,
+            successor_present: candidate.is_some(),
+            prior_head_matched,
+        },
+        binding,
+    ))
 }

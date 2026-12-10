@@ -31,20 +31,20 @@ fn hex(s: &str) -> bool {
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
-fn now() -> Result<u64, Error> {
+pub(crate) fn now() -> Result<u64, Error> {
     Ok(SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| Error::Time)?
         .as_secs())
 }
-fn number(s: &str) -> Result<u64, Error> {
+pub(crate) fn number(s: &str) -> Result<u64, Error> {
     let n = s.parse::<u64>().map_err(|_| Error::Input)?;
     if n.to_string() != s {
         return Err(Error::Input);
     }
     Ok(n)
 }
-fn time_window(issued: u64, expires: u64, t: u64) -> Result<(), Error> {
+pub(crate) fn time_window(issued: u64, expires: u64, t: u64) -> Result<(), Error> {
     if !expires
         .checked_sub(issued)
         .is_some_and(|v| (1..=MAX_TTL).contains(&v))
