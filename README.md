@@ -20,3 +20,5 @@ See [owner-local policy and signature verification](docs/LOCAL-STATE-PROOF.md) f
 See [DeviceRegistry and NonceGuard](docs/REGISTRY-NONCE.md) for owner-local enrolled keys and single-use challenge verification; no authentication or authorization.
 
 See [TrustAnchor and CertGuard](docs/TRUST-CERT.md) for local CA/KRL snapshot and restricted certificate signature verification. No live SSH access.
+
+See [PassSSH](docs/PASS-SSH.md) for the explicit opt-in strict OpenSSH client profile and isolated real certificate authentication fixture. No managed live access yet.

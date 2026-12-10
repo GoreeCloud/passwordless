@@ -9,3 +9,5 @@ Owner-local create-only policy save/show and detached Ed25519 signature verifica
 DeviceRegistry and NonceGuard: owner-nominated local key records, revocation, boot-scoped expiring single-use challenges and signature verification against stored key. No authenticated session, identity proof or access grant.
 
 TrustAnchor and CertGuard: create-only owner-selected CA and KRL snapshots, restricted Ed25519 certificate signature verification with principal, validity and revocation checks against the supplied snapshot. No freshness or authorization.
+
+PassSSH development subset: strict client profile generator and real isolated OpenSSH certificate login regression fixture. No production connection or signing service.
