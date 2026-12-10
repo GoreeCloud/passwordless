@@ -344,3 +344,202 @@ fn profile_rejects_unbounded_and_unsafe_key_id() {
         2
     );
 }
+
+fn flow_issue(reg: &Temp, trust: &Temp, id: &str, session: &str, ttl: &str) -> (String, String) {
+    let (c, o) = cli(
+        &[
+            "certflow",
+            "issue",
+            reg.path(),
+            trust.path(),
+            id,
+            session,
+            P,
+            ttl,
+        ],
+        b"",
+    );
+    assert_eq!(c, 0, "{o}");
+    let mut l = o.lines();
+    (l.next().unwrap().into(), l.next().unwrap().into())
+}
+fn flow_sign(
+    cert: &Path,
+    id: &str,
+    session: &str,
+    nonce: &str,
+    snapshot: &str,
+    ns: &str,
+) -> Vec<u8> {
+    let mut p = Command::new("/usr/bin/ssh-keygen")
+        .args(["-Y", "sign", "-f"])
+        .arg(cert)
+        .args(["-n", ns])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    p.stdin
+        .take()
+        .unwrap()
+        .write_all(
+            format!("device={id}\nsession={session}\nnonce={nonce}\ntrust={snapshot}\n").as_bytes(),
+        )
+        .unwrap();
+    let out = p.wait_with_output().unwrap();
+    assert!(out.status.success());
+    out.stdout
+}
+fn flow_verify(reg: &Temp, trust: &Temp, id: &str, session: &str, sig: &[u8]) -> (i32, String) {
+    cli(
+        &[
+            "--json",
+            "certflow",
+            "verify",
+            reg.path(),
+            trust.path(),
+            id,
+            session,
+            P,
+        ],
+        sig,
+    )
+}
+const FLOW_NS: &str = "goreecloud-passwordless-certflow-v1";
+fn flow_enroll(reg: &Temp, user: &Path) -> String {
+    let (c, o) = cli(
+        &["device", "enroll", reg.path()],
+        &fs::read(user.with_extension("pub")).unwrap(),
+    );
+    assert_eq!(c, 0, "{o}");
+    o.trim_end().into()
+}
+#[test]
+fn certflow_valid_replay_and_mode_isolation() {
+    let (trust, _k, ca, user) = empty_setup();
+    let reg = Temp::new();
+    let id = flow_enroll(&reg, &user);
+    let s = "a".repeat(64);
+    let c = cert(&ca, &user, Some(P), "-1m:+5m", &[]);
+    let (n, d) = flow_issue(&reg, &trust, &id, &s, "120");
+    let sig = flow_sign(&c, &id, &s, &n, &d, FLOW_NS);
+    assert_eq!(cli(&["nonce", "verify", reg.path(), &id, &s], &sig).0, 2);
+    assert!(flow_verify(&reg, &trust, &id, &"b".repeat(64), &sig)
+        .1
+        .contains("challenge_context_mismatch"));
+    let (code, o) = flow_verify(&reg, &trust, &id, &s, &sig);
+    assert_eq!(code, 0, "{o}");
+    assert!(o.contains("enrolled_subject_matched") && o.contains("\"authorized\":false"));
+    assert!(flow_verify(&reg, &trust, &id, &s, &sig)
+        .1
+        .contains("challenge_not_active"));
+}
+#[test]
+fn certflow_wrong_subject_and_namespace_burn() {
+    let (trust, k, ca, user) = empty_setup();
+    let reg = Temp::new();
+    let id = flow_enroll(&reg, &user);
+    let s = "b".repeat(64);
+    let other = k.key("other-subject");
+    let bad = cert(&ca, &other, Some(P), "-1m:+5m", &[]);
+    let good = cert(&ca, &user, Some(P), "-1m:+5m", &[]);
+    let (n, d) = flow_issue(&reg, &trust, &id, &s, "120");
+    assert!(flow_verify(
+        &reg,
+        &trust,
+        &id,
+        &s,
+        &flow_sign(&bad, &id, &s, &n, &d, FLOW_NS)
+    )
+    .1
+    .contains("signature_rejected"));
+    assert!(flow_verify(
+        &reg,
+        &trust,
+        &id,
+        &s,
+        &flow_sign(&good, &id, &s, &n, &d, FLOW_NS)
+    )
+    .1
+    .contains("challenge_not_active"));
+    let (n, d) = flow_issue(&reg, &trust, &id, &s, "120");
+    assert_eq!(
+        flow_verify(
+            &reg,
+            &trust,
+            &id,
+            &s,
+            &flow_sign(&good, &id, &s, &n, &d, gc_passwordless::trust::NAMESPACE)
+        )
+        .0,
+        2
+    );
+}
+#[test]
+fn certflow_changed_snapshot_and_revocation() {
+    let (trust, k, ca, user) = empty_setup();
+    let reg = Temp::new();
+    let id = flow_enroll(&reg, &user);
+    let s = "c".repeat(64);
+    let c = cert(&ca, &user, Some(P), "-1m:+5m", &[]);
+    let (n, d) = flow_issue(&reg, &trust, &id, &s, "120");
+    let sig = flow_sign(&c, &id, &s, &n, &d, FLOW_NS);
+    let changed = Temp::new();
+    anchor(&changed, &ca);
+    let k2 = Temp::new();
+    import(&changed, &krl(&k2, &c));
+    assert_eq!(flow_verify(&reg, &changed, &id, &s, &sig).0, 2);
+    assert!(flow_verify(&reg, &trust, &id, &s, &sig)
+        .1
+        .contains("challenge_not_active"));
+    let (n, d) = flow_issue(&reg, &changed, &id, &s, "120");
+    assert_eq!(
+        flow_verify(
+            &reg,
+            &changed,
+            &id,
+            &s,
+            &flow_sign(&c, &id, &s, &n, &d, FLOW_NS)
+        )
+        .0,
+        2
+    );
+    let (n, d) = flow_issue(&reg, &trust, &id, &s, "120");
+    assert_eq!(cli(&["device", "revoke", reg.path(), &id], b"").0, 0);
+    assert!(flow_verify(
+        &reg,
+        &trust,
+        &id,
+        &s,
+        &flow_sign(&c, &id, &s, &n, &d, FLOW_NS)
+    )
+    .1
+    .contains("device_revoked"));
+    drop(k);
+}
+#[test]
+fn certflow_expiry_and_concurrency() {
+    let (trust, _k, ca, user) = empty_setup();
+    let reg = Temp::new();
+    let id = flow_enroll(&reg, &user);
+    let s = "d".repeat(64);
+    let c = cert(&ca, &user, Some(P), "-1m:+5m", &[]);
+    let (n, d) = flow_issue(&reg, &trust, &id, &s, "1");
+    let sig = flow_sign(&c, &id, &s, &n, &d, FLOW_NS);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    assert!(flow_verify(&reg, &trust, &id, &s, &sig)
+        .1
+        .contains("challenge_expired"));
+    let (n, d) = flow_issue(&reg, &trust, &id, &s, "120");
+    let sig = flow_sign(&c, &id, &s, &n, &d, FLOW_NS);
+    let (a, b) = std::thread::scope(|scope| {
+        let a = scope.spawn(|| flow_verify(&reg, &trust, &id, &s, &sig));
+        let b = scope.spawn(|| flow_verify(&reg, &trust, &id, &s, &sig));
+        (a.join().unwrap(), b.join().unwrap())
+    });
+    assert!(matches!((a.0, b.0), (0, 2) | (2, 0)));
+    assert!(flow_verify(&reg, &trust, &id, &s, &sig)
+        .1
+        .contains("challenge_not_active"));
+}

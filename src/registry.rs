@@ -3,7 +3,7 @@
 use crate::{
     credential::{self, Kind},
     local::{self, Store},
-    proof,
+    proof, trust,
 };
 use std::{
     fs,
@@ -92,6 +92,7 @@ struct Active {
     boot: String,
     issued: u64,
     expires: u64,
+    trust: Option<String>,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Record {
@@ -143,6 +144,9 @@ impl Record {
     fn encode(&self) -> String {
         let mut s = format!("schema=1\nkey={}\nrevoked={}\n", self.key, self.revoked);
         if let Some(a) = &self.active {
+            if let Some(t) = &a.trust {
+                s.push_str(&format!("trust={t}\n"));
+            }
             s.push_str(&format!(
                 "session={}\nnonce={}\nboot={}\nissued={}\nexpires={}\n",
                 a.session, a.nonce, a.boot, a.issued, a.expires
@@ -170,8 +174,20 @@ impl Record {
             Some("revoked=false") => false,
             _ => return Err(Error::Store),
         };
-        let head = l.next().ok_or(Error::Store)?;
+        let mut head = l.next().ok_or(Error::Store)?;
+        let trust = if let Some(t) = head.strip_prefix("trust=") {
+            if !hex(t) {
+                return Err(Error::Store);
+            }
+            head = l.next().ok_or(Error::Store)?;
+            Some(t.to_owned())
+        } else {
+            None
+        };
         let active = if head == "inactive=true" {
+            if trust.is_some() {
+                return Err(Error::Store);
+            }
             None
         } else {
             let session = head.strip_prefix("session=").ok_or(Error::Store)?;
@@ -209,6 +225,7 @@ impl Record {
                 boot: boot.into(),
                 issued,
                 expires,
+                trust,
             })
         };
         let r = Self {
@@ -382,6 +399,26 @@ pub fn status(path: &Path, id: &str) -> Result<(&'static str, bool), Error> {
     })
 }
 pub fn issue(path: &Path, id: &str, session: &str, ttl: u64) -> Result<String, Error> {
+    issue_inner(path, id, session, ttl, None).map(|(n, _)| n)
+}
+pub fn issue_cert(
+    path: &Path,
+    trust_path: &Path,
+    id: &str,
+    session: &str,
+    p: &str,
+    ttl: u64,
+) -> Result<(String, String), Error> {
+    let snap = trust::snapshot(trust_path, p).map_err(|_| Error::Rejected)?;
+    issue_inner(path, id, session, ttl, Some(snap))
+}
+fn issue_inner(
+    path: &Path,
+    id: &str,
+    session: &str,
+    ttl: u64,
+    trust: Option<String>,
+) -> Result<(String, String), Error> {
     if !hex(session) || !(1..=MAX_TTL).contains(&ttl) {
         return Err(Error::Input);
     }
@@ -399,12 +436,32 @@ pub fn issue(path: &Path, id: &str, session: &str, ttl: u64) -> Result<String, E
             boot,
             issued,
             expires,
+            trust: trust.clone(),
         });
         write(s, id, &r, true)?;
-        Ok(nonce)
+        Ok((nonce, trust.unwrap_or_default()))
     })
 }
 pub fn verify(path: &Path, id: &str, session: &str, signature: &str) -> Result<(), Error> {
+    verify_inner(path, id, session, signature, None)
+}
+pub fn verify_cert(
+    path: &Path,
+    trust_path: &Path,
+    id: &str,
+    session: &str,
+    p: &str,
+    signature: &str,
+) -> Result<(), Error> {
+    verify_inner(path, id, session, signature, Some((trust_path, p)))
+}
+fn verify_inner(
+    path: &Path,
+    id: &str,
+    session: &str,
+    signature: &str,
+    flow: Option<(&Path, &str)>,
+) -> Result<(), Error> {
     if !hex(session) || signature.len() > 16_384 {
         return Err(Error::Input);
     }
@@ -414,7 +471,7 @@ pub fn verify(path: &Path, id: &str, session: &str, signature: &str) -> Result<(
             return Err(Error::Revoked);
         }
         let a = r.active.take().ok_or(Error::NoChallenge)?;
-        if a.session != session {
+        if a.session != session || a.trust.is_some() != flow.is_some() {
             return Err(Error::Context);
         }
         // Burn before verification, including failed attempts, and persist the state.
@@ -424,8 +481,27 @@ pub fn verify(path: &Path, id: &str, session: &str, signature: &str) -> Result<(
             return Err(Error::Expired);
         }
         let msg = message(id, session, &a.nonce);
-        proof::verify_message(&format!("{}\n", r.key), &msg, signature, NAMESPACE)
+        if let Some((trust_path, p)) = flow {
+            let snapshot = a.trust.as_deref().ok_or(Error::Context)?;
+            let message = format!(
+                "device={id}\nsession={session}\nnonce={}\ntrust={snapshot}\n",
+                a.nonce
+            );
+            trust::verify_flow(
+                trust_path,
+                p,
+                signature,
+                trust::FlowBinding {
+                    snapshot,
+                    subject: &r.key,
+                    message: &message,
+                },
+            )
             .map_err(|_| Error::Rejected)?;
+        } else {
+            proof::verify_message(&format!("{}\n", r.key), &msg, signature, NAMESPACE)
+                .map_err(|_| Error::Rejected)?;
+        }
         // Recheck deadline after the verifier; lock prevents revocation interleaving.
         let (boot, now) = clock()?;
         if boot != a.boot || now < a.issued || now >= a.expires {
