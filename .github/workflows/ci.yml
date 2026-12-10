@@ -26,3 +26,4 @@ jobs:
       - run: cargo +1.85.0 clippy --locked --all-targets -- -D warnings
       - run: cargo +1.85.0 test --locked --all-targets
       - run: cargo +1.85.0 build --locked --release
+      - run: python3 tests/ssh_fixture.py target/release/gc-passwordless
