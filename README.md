@@ -34,3 +34,5 @@ See [TrustAuthority](docs/TRUSTAUTHORITY.md) for managed owner-local active trus
 See [PolicyVault](docs/POLICYVAULT.md) for bounded, conflict-aware owner-local policy revisions.
 
 See [RecoveryGuard](docs/RECOVERYGUARD.md) for bounded read-only inspection of local security stores.
+
+RecoveryGuard supports exact-content SHA-256 receipts and comparison for quiescent local stores; these are not freshness or rollback proofs.

@@ -879,3 +879,31 @@ fn recovery_trust_and_authority_readonly() {
         assert_eq!(fs::read_dir(&d.0).unwrap().count(), valid + 1);
     }
 }
+
+#[test]
+fn receipt_trust_and_authority_revision_change() {
+    let (old, k, _ca, _user) = empty_setup();
+    let auth = Temp::new();
+    let next = Temp::new();
+    let other = k.key("other");
+    let (_, digest, _) = auth_init(&auth, &old);
+    let receipt = |kind: &str, d: &Temp| {
+        let (c, o) = cli(&["recover", "receipt", kind, d.path()], b"");
+        assert_eq!(c, 0, "{o}");
+        o.trim_end().to_owned()
+    };
+    let prior = receipt("trust", &old);
+    let active = receipt("authority", &auth);
+    assert_eq!(auth_revoke(&auth, &old, &next, &digest, &other).0, 0);
+    assert_eq!(receipt("trust", &old), prior);
+    assert_ne!(receipt("trust", &next), prior);
+    assert_ne!(receipt("authority", &auth), active);
+    assert_eq!(
+        cli(
+            &["recover", "compare", "authority", auth.path(), &active],
+            b""
+        )
+        .0,
+        2
+    );
+}

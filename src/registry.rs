@@ -253,38 +253,23 @@ impl Record {
         Ok(r)
     }
 }
-struct Guard<'a> {
-    s: &'a Store,
-    armed: bool,
-}
-impl<'a> Guard<'a> {
-    fn acquire(s: &'a Store) -> Result<Self, Error> {
-        let mut f = s.create(LOCK).map_err(|e| {
-            if e.kind() == io::ErrorKind::AlreadyExists {
-                Error::Busy
-            } else {
-                Error::Store
-            }
-        })?;
-        let g = Self { s, armed: true };
-        f.write_all(b"registry-operation-v1\n").map_err(store)?;
-        f.sync_all().map_err(store)?;
-        s.sync().map_err(store)?;
-        Ok(g)
-    }
-    fn finish(mut self) -> Result<(), Error> {
-        self.s.remove(LOCK).map_err(store)?;
-        self.armed = false;
-        self.s.sync().map_err(store)
-    }
-}
-impl Drop for Guard<'_> {
-    fn drop(&mut self) {
-        if self.armed {
-            let _ = self.s.remove(LOCK);
-            let _ = self.s.sync();
+// No automatic Drop cleanup: any indeterminate acquisition, inventory
+// or operation failure must preserve the lock for owner review.
+fn acquire(s: &Store) -> Result<(), Error> {
+    let mut f = s.create(LOCK).map_err(|e| {
+        if e.kind() == io::ErrorKind::AlreadyExists {
+            Error::Busy
+        } else {
+            Error::Store
         }
-    }
+    })?;
+    f.write_all(b"registry-operation-v1\n").map_err(store)?;
+    f.sync_all().map_err(store)?;
+    s.sync().map_err(store)
+}
+fn finish(s: &Store) -> Result<(), Error> {
+    s.remove(LOCK).map_err(store)?;
+    s.sync().map_err(store)
 }
 fn inventory(s: &Store) -> Result<usize, Error> {
     let mut n = 0;
@@ -318,15 +303,13 @@ fn with_store<T>(
     op: impl FnOnce(&Store, usize) -> Result<T, Error>,
 ) -> Result<T, Error> {
     let s = Store::open(path).map_err(store)?;
-    let g = Guard::acquire(&s)?;
+    acquire(&s)?;
     let n = inventory(&s)?;
     let r = op(&s, n);
     if matches!(r, Err(Error::Store)) {
-        let mut g = g;
-        g.armed = false;
         return r;
     }
-    g.finish()?;
+    finish(&s)?;
     r
 }
 fn load(s: &Store, id: &str) -> Result<Record, Error> {
