@@ -15,3 +15,5 @@ PassSSH development subset: strict client profile generator and real isolated Op
 PassSigner development subset: fresh disposable CA per invocation, explicit public-key input, stored policy TTL ceiling and restricted certificate output; tested with isolated SSH and CertGuard. No production issuer or authorization.
 
 CertFlow development subset: single-use certificate challenge, registered subject and exact CA/KRL snapshot binding, separate signature namespace and same-boot expiry; no production authorization.
+
+TrustSync development subset: snapshot digest/version inspection and create-only additive revocation successors, expected parent digest check, interrupted-stage refusal. No trust freshness or active selection enforcement.

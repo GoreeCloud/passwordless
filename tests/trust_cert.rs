@@ -543,3 +543,112 @@ fn certflow_expiry_and_concurrency() {
         .1
         .contains("challenge_not_active"));
 }
+
+fn revision(d: &Temp) -> (String, u64) {
+    let (c, o) = cli(&["trust", "revision", d.path(), P], b"");
+    assert_eq!(c, 0, "{o}");
+    let mut l = o.lines();
+    (
+        l.next().unwrap().to_owned(),
+        l.next().unwrap().parse().unwrap(),
+    )
+}
+fn successor(old: &Temp, new: &Temp, digest: &str, key: &Path) -> (i32, String) {
+    cli(
+        &[
+            "--json",
+            "trust",
+            "successor",
+            old.path(),
+            new.path(),
+            P,
+            digest,
+        ],
+        &fs::read(key.with_extension("pub")).unwrap(),
+    )
+}
+#[test]
+fn trustsync_additive_revocation_and_prior_preservation() {
+    let (old, k, ca, user) = empty_setup();
+    let other = k.key("second-subject");
+    let third = k.key("third-subject");
+    let a = cert(&ca, &user, Some(P), "-1m:+5m", &[]);
+    let b = cert(&ca, &other, Some(P), "-1m:+5m", &[]);
+    let c = cert(&ca, &third, Some(P), "-1m:+5m", &[]);
+    let sig_a = sign(&a, P, NONCE, gc_passwordless::trust::NAMESPACE);
+    let sig_b = sign(&b, P, NONCE, gc_passwordless::trust::NAMESPACE);
+    let sig_c = sign(&c, P, NONCE, gc_passwordless::trust::NAMESPACE);
+    let (digest, v) = revision(&old);
+    let before = fs::read(old.0.join("revocations.krl")).unwrap();
+    let next = Temp::new();
+    let (code, out) = successor(&old, &next, &digest, &user);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("\"activated\":false"));
+    let (d2, v2) = revision(&next);
+    assert_ne!(d2, digest);
+    assert_eq!(v2, v + 1);
+    assert_eq!(check(&next, P, NONCE, &sig_a).0, 2);
+    assert_eq!(check(&next, P, NONCE, &sig_b).0, 0);
+    let last = Temp::new();
+    assert_eq!(successor(&next, &last, &d2, &other).0, 0);
+    assert_eq!(revision(&last).1, v + 2);
+    assert_eq!(check(&last, P, NONCE, &sig_a).0, 2);
+    assert_eq!(check(&last, P, NONCE, &sig_b).0, 2);
+    assert_eq!(check(&last, P, NONCE, &sig_c).0, 0);
+    assert_eq!(revision(&old), (digest, v));
+    assert_eq!(fs::read(old.0.join("revocations.krl")).unwrap(), before);
+    assert_eq!(check(&old, P, NONCE, &sig_a).0, 0);
+}
+#[test]
+fn trustsync_stale_digest_nonempty_and_bad_input() {
+    let (old, k, _ca, user) = empty_setup();
+    let (digest, _) = revision(&old);
+    let target = Temp::new();
+    assert_eq!(successor(&old, &target, &"a".repeat(64), &user).0, 2);
+    assert_eq!(fs::read_dir(&target.0).unwrap().count(), 0);
+    assert_eq!(
+        cli(
+            &["trust", "successor", old.path(), target.path(), P, &digest],
+            &fs::read(&user).unwrap()
+        )
+        .0,
+        2
+    );
+    assert_eq!(fs::read_dir(&target.0).unwrap().count(), 0);
+    assert_eq!(successor(&old, &old, &digest, &user).0, 2);
+    let marker = target.0.join(".trust-successor-pending");
+    fs::write(&marker, b"interrupted").unwrap();
+    assert_eq!(successor(&old, &target, &digest, &user).0, 2);
+    assert!(marker.exists());
+    assert_eq!(cli(&["trust", "revision", target.path(), P], b"").0, 2);
+    let other = k.key("other");
+    let dest = Temp::new();
+    assert_eq!(successor(&old, &dest, &digest, &other).0, 0);
+    let before = revision(&dest);
+    assert_eq!(successor(&old, &dest, &digest, &user).0, 2);
+    assert_eq!(revision(&dest), before);
+}
+#[test]
+fn trustsync_certflow_snapshot_switch_and_concurrency() {
+    let (old, k, ca, user) = empty_setup();
+    let other = k.key("other");
+    let reg = Temp::new();
+    let id = flow_enroll(&reg, &user);
+    let s = "e".repeat(64);
+    let c = cert(&ca, &user, Some(P), "-1m:+5m", &[]);
+    let (n, d) = flow_issue(&reg, &old, &id, &s, "120");
+    let sig = flow_sign(&c, &id, &s, &n, &d, FLOW_NS);
+    let target = Temp::new();
+    let (digest, _) = revision(&old);
+    let (a, b) = std::thread::scope(|scope| {
+        let a = scope.spawn(|| successor(&old, &target, &digest, &other));
+        let b = scope.spawn(|| successor(&old, &target, &digest, &user));
+        (a.join().unwrap(), b.join().unwrap())
+    });
+    assert!(matches!((a.0, b.0), (0, 2) | (2, 0)));
+    assert_eq!(revision(&target).1, revision(&old).1 + 1);
+    assert_eq!(flow_verify(&reg, &target, &id, &s, &sig).0, 2);
+    assert!(flow_verify(&reg, &old, &id, &s, &sig)
+        .1
+        .contains("challenge_not_active"));
+}

@@ -26,3 +26,5 @@ See [PassSSH](docs/PASS-SSH.md) for the explicit opt-in strict OpenSSH client pr
 See [PassSigner](docs/PASS-SIGNER.md) for the ephemeral, development-only certificate issuer.
 
 See [CertFlow](docs/CERTFLOW.md) for certificate-backed single-use local challenge verification.
+
+See [TrustSync](docs/TRUSTSYNC.md) for immutable additive local revocation revisions; no automatic activation.
