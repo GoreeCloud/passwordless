@@ -28,3 +28,5 @@ See [PassSigner](docs/PASS-SIGNER.md) for the ephemeral, development-only certif
 See [CertFlow](docs/CERTFLOW.md) for certificate-backed single-use local challenge verification.
 
 See [TrustSync](docs/TRUSTSYNC.md) for immutable additive local revocation revisions; no automatic activation.
+
+See [TrustAuthority](docs/TRUSTAUTHORITY.md) for managed owner-local active trust revision selection.
