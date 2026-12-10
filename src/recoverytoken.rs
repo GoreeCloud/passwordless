@@ -335,6 +335,31 @@ impl Journal {
         FORMAT.publish(s, &encoded, replace)
     }
 }
+// Compatibility of two observed histories, never an authorization decision.
+pub(crate) fn compatible_progression(prior: &str, current: &str) -> Result<bool, Error> {
+    let a = Journal::decode(prior)?;
+    let b = Journal::decode(current)?;
+    if a.pending() || b.pending() || a.entries.is_empty() {
+        return Err(Error::Store);
+    }
+    if b.entries.len() < a.entries.len() {
+        return Ok(false);
+    }
+    for (old, new) in a.entries.iter().zip(&b.entries) {
+        if old.nonce != new.nonce || old.evidence != new.evidence || old.pin != new.pin {
+            return Ok(false);
+        }
+        if old.outcome != "active" {
+            if old.outcome != new.outcome {
+                return Ok(false);
+            }
+        } else if new.outcome == "active" && a.active != b.active {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 pub struct Summary {
     pub entries: usize,
     pub verified: usize,

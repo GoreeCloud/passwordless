@@ -2942,3 +2942,72 @@ fn recoveryreview_rejects_prior_revoked_reviewer_and_ca() {
         .1
         .contains("\"rejected\":1"));
 }
+
+#[test]
+fn journal_review_requires_prior_receipt_and_preserves_terminal_history() {
+    let old = Temp::new();
+    let current = Temp::new();
+    let entry = |nonce: &str, state: &str| {
+        format!(
+            "entry={} {} {} {}\n",
+            nonce.repeat(64),
+            "b".repeat(64),
+            "c".repeat(64),
+            state
+        )
+    };
+    let record =
+        |entries: String| format!("recovery-journal=1\n{entries}state\nschema=1\ninactive=true\n");
+    let write = |dir: &Temp, value: &str| {
+        let file = dir.0.join("recoverytoken.conf");
+        fs::write(&file, value).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    };
+    let prior = record(entry("a", "verified"));
+    write(&old, &prior);
+    let (code, receipt) = cli(&["recover", "receipt", "recoverytoken", old.path()], b"");
+    assert_eq!(code, 0);
+    let pin = receipt.trim();
+    let review = |pin: &str| {
+        cli(
+            &[
+                "--json",
+                "recover",
+                "journal-review",
+                old.path(),
+                current.path(),
+                pin,
+            ],
+            b"",
+        )
+    };
+    write(
+        &current,
+        &record(entry("a", "verified") + &entry("d", "rejected")),
+    );
+    let (code, out) = review(pin);
+    assert_eq!(code, 0);
+    assert!(out.contains("compatible_history") && out.contains(r#""authorized":false"#));
+    assert_eq!(review(&"0".repeat(64)).0, 2);
+    write(&current, &record(entry("a", "rejected")));
+    assert!(review(pin).1.contains("history_mismatch"));
+    write(&current, &record(entry("d", "verified")));
+    assert_eq!(review(pin).0, 2);
+    write(
+        &current,
+        &record(entry("a", "verified") + &entry("d", "consumed_pending")),
+    );
+    assert!(review(pin).1.contains("journal_review_refused"));
+    assert_eq!(
+        cli(
+            &["recover", "journal-review", old.path(), old.path(), pin],
+            b""
+        )
+        .0,
+        2
+    );
+    assert_eq!(
+        fs::read_to_string(old.0.join("recoverytoken.conf")).unwrap(),
+        prior
+    );
+}

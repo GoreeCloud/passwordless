@@ -234,10 +234,20 @@ fn inspect_store(s: &Store, kind: Kind) -> io::Result<Report> {
     Ok(r)
 }
 
-fn digest(s: &Store, kind: Kind, entries: &[Entry]) -> io::Result<String> {
+fn receipt_frame(kind: Kind) -> Vec<u8> {
     let mut frame = b"goreecloud-passwordless-recovery-receipt-v1\0".to_vec();
     frame.extend_from_slice(kind.label().as_bytes());
     frame.push(0);
+    frame
+}
+fn append_receipt_entry(frame: &mut Vec<u8>, name: &str, bytes: &[u8]) {
+    frame.extend_from_slice(&(name.len() as u64).to_be_bytes());
+    frame.extend_from_slice(name.as_bytes());
+    frame.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
+    frame.extend_from_slice(bytes);
+}
+fn digest(s: &Store, kind: Kind, entries: &[Entry]) -> io::Result<String> {
+    let mut frame = receipt_frame(kind);
     for e in entries {
         if e.class != Class::Published || !e.safe {
             return Err(io::Error::other("obstructed store"));
@@ -247,12 +257,12 @@ fn digest(s: &Store, kind: Kind, entries: &[Entry]) -> io::Result<String> {
             .to_str()
             .ok_or_else(|| io::Error::other("invalid name"))?;
         let bytes = s.read_bytes(name, 65536)?;
-        frame.extend_from_slice(&(name.len() as u64).to_be_bytes());
-        frame.extend_from_slice(name.as_bytes());
-        frame.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
-        frame.extend_from_slice(&bytes);
+        append_receipt_entry(&mut frame, name, &bytes);
     }
-    let result = trust::run(trust::command("/usr/bin/sha256sum"), &frame)
+    hash_frame(&frame)
+}
+fn hash_frame(frame: &[u8]) -> io::Result<String> {
+    let result = trust::run(trust::command("/usr/bin/sha256sum"), frame)
         .map_err(|_| io::Error::other("receipt unavailable"))?;
     let digest = result
         .strip_suffix("  -\n")
@@ -283,6 +293,50 @@ pub fn compare(path: &Path, kind: Kind, expected: &str) -> io::Result<bool> {
         return Err(io::Error::other("invalid receipt"));
     }
     Ok(receipt(path, kind)? == expected)
+}
+
+fn journal_snapshot(s: &Store) -> io::Result<(String, String, Vec<Entry>)> {
+    let kind = Kind::RecoveryToken;
+    let before = scan(s, kind)?;
+    if inspect_store(s, kind)?.status() != "no_observed_obstruction" || scan(s, kind)? != before {
+        return Err(refused());
+    }
+    let bytes = s.read_bytes("recoverytoken.conf", 65536)?;
+    let mut frame = receipt_frame(kind);
+    append_receipt_entry(&mut frame, "recoverytoken.conf", &bytes);
+    let pin = hash_frame(&frame)?;
+    if digest(s, kind, &before)? != pin || scan(s, kind)? != before {
+        return Err(refused());
+    }
+    Ok((
+        String::from_utf8(bytes).map_err(|_| refused())?,
+        pin,
+        before,
+    ))
+}
+pub fn journal_review(prior: &Path, current: &Path, expected: &str) -> io::Result<bool> {
+    if !hex(expected) {
+        return Err(refused());
+    }
+    let a = Store::open(prior)?;
+    let b = Store::open(current)?;
+    if a.identity()? == b.identity()? {
+        return Err(refused());
+    }
+    let (old, pin, a_entries) = journal_snapshot(&a)?;
+    if pin != expected {
+        return Err(refused());
+    }
+    let (new, new_pin, b_entries) = journal_snapshot(&b)?;
+    let compatible = recoverytoken::compatible_progression(&old, &new).map_err(|_| refused())?;
+    if digest(&a, Kind::RecoveryToken, &a_entries)? != pin
+        || digest(&b, Kind::RecoveryToken, &b_entries)? != new_pin
+        || scan(&a, Kind::RecoveryToken)? != a_entries
+        || scan(&b, Kind::RecoveryToken)? != b_entries
+    {
+        return Err(refused());
+    }
+    Ok(compatible)
 }
 
 // Cross-store diagnosis observes published evidence without acquiring or
