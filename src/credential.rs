@@ -51,7 +51,7 @@ const TYPES: &[(&str, &str)] = &[
         "ECDSA-SK-CERT",
     ),
 ];
-fn normalize(
+pub(crate) fn normalize(
     input: &str,
     kind: Kind,
 ) -> Result<(&'static str, &'static str, String), InspectError> {

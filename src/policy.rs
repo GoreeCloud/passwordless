@@ -6,6 +6,17 @@ pub struct Policy {
 }
 
 pub const DEFAULT: &str = "schema=1\ncertificate_ttl_seconds=900\noffline_ttl_seconds=0\nrequire_user_verification=true\nrequire_host_verification=true\nallow_agent_forwarding=false\n";
+pub fn canonical(p: Policy) -> String {
+    DEFAULT
+        .replace(
+            "certificate_ttl_seconds=900",
+            &format!("certificate_ttl_seconds={}", p.certificate_ttl_seconds),
+        )
+        .replace(
+            "offline_ttl_seconds=0",
+            &format!("offline_ttl_seconds={}", p.offline_ttl_seconds),
+        )
+}
 const KEYS: [&str; 6] = [
     "schema",
     "certificate_ttl_seconds",

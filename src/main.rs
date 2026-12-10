@@ -1,8 +1,10 @@
 #![forbid(unsafe_code)]
-use gc_passwordless::{assess, bounded_input, credential, migration_status, policy, CHECKS};
+use gc_passwordless::{
+    assess, bounded_input, credential, local, migration_status, policy, proof, CHECKS,
+};
 use std::{env, fs, io, process::ExitCode};
 
-const HELP: &str = "GoreeCloud Passwordless — read-only development foundation\n\nUsage: gc-passwordless [--json] <status|doctor|capabilities|audit ssh-config|migrate --dry-run|policy default|policy check|device inspect|cert inspect>\n       gc-passwordless --help | --version\n\nAudit and migration read an untrusted normalized sshd -T transcript from stdin.\nPolicy check and public credential inspection also read explicit stdin.\nNo host changes, credential issuance, authentication or authorization.\n";
+const HELP: &str = "GoreeCloud Passwordless — read-only development foundation\n\nUsage: gc-passwordless [--json] <status|doctor|capabilities|audit ssh-config|migrate --dry-run|policy default|policy check|device inspect|cert inspect|policy save DIR|policy show DIR|proof challenge|proof verify>\n       gc-passwordless --help | --version\n\nAudit and migration read an untrusted normalized sshd -T transcript from stdin.\nPolicy check and public credential inspection also read explicit stdin.\nPolicy save writes only an explicit owner-local policy store. No host changes, credential issuance, authentication or authorization.\n";
 
 fn presence(path: &str) -> &'static str {
     match fs::symlink_metadata(path) {
@@ -41,20 +43,20 @@ fn run() -> Result<(), u8> {
         ["status"] => {
             if json {
                 println!(
-                    r#"{{"schema":1,"mode":"read_only","runtime":"development","authentication":"not_implemented","host_mutation":false}}"#
+                    r#"{{"schema":1,"mode":"owner_local_development","runtime":"development","authentication":"not_implemented","host_mutation":false}}"#
                 );
             } else {
-                println!("Development foundation | read-only | authentication not implemented");
+                println!("Development foundation | owner-local policy storage | authentication not implemented");
             }
         }
         ["capabilities"] => {
             if json {
                 println!(
-                    r#"{{"schema":1,"implemented":["status","doctor","capabilities","audit ssh-config","migrate --dry-run","policy default","policy check","device inspect","cert inspect"],"credential_issuance":false,"host_mutation":false}}"#
+                    r#"{{"schema":1,"implemented":["status","doctor","capabilities","audit ssh-config","migrate --dry-run","policy default","policy check","device inspect","cert inspect","policy save DIR","policy show DIR","proof challenge","proof verify"],"credential_issuance":false,"host_mutation":false}}"#
                 );
             } else {
                 println!(
-                    "status, doctor, capabilities, audit ssh-config, migrate --dry-run, policy default, policy check, device inspect, cert inspect (read-only)"
+                    "status, doctor, capabilities, audit ssh-config, migrate --dry-run, policy default, policy check, device inspect, cert inspect, policy save DIR, policy show DIR, proof challenge, proof verify"
                 );
             }
         }
@@ -85,6 +87,89 @@ fn run() -> Result<(), u8> {
                 println!(
                     "Presence is not evidence of usability, identity, trust or configuration."
                 );
+            }
+        }
+        ["policy", "save", dir] | ["policy", "show", dir] => {
+            let save = parts[1] == "save";
+            let path = std::path::Path::new(dir);
+            let result = if save {
+                let input = bounded_input(io::stdin().lock()).map_err(|_| {
+                    eprintln!("Policy input rejected.");
+                    2
+                })?;
+                local::save(path, &input)
+            } else {
+                local::load(path)
+            };
+            match result {
+                Ok(p) => {
+                    if json {
+                        println!(
+                            r#"{{"schema":1,"status":"{}","certificate_ttl_seconds":{},"offline_ttl_seconds":{},"enforced":false,"authorized":false}}"#,
+                            if save {
+                                "policy_created"
+                            } else {
+                                "policy_loaded"
+                            },
+                            p.certificate_ttl_seconds,
+                            p.offline_ttl_seconds
+                        );
+                    } else {
+                        print!("{}", policy::canonical(p));
+                    }
+                }
+                Err(_) => {
+                    if json {
+                        println!(
+                            r#"{{"schema":1,"status":"local_policy_rejected_or_indeterminate","enforced":false,"authorized":false}}"#
+                        );
+                    } else {
+                        eprintln!("Local policy operation rejected or indeterminate; inspect store before retrying.");
+                    }
+                    return Err(2);
+                }
+            }
+        }
+        ["proof", "challenge"] => {
+            let token = local::random_hex().map_err(|_| {
+                eprintln!("Challenge unavailable.");
+                2
+            })?;
+            if json {
+                println!(
+                    r#"{{"schema":1,"challenge":"{token}","namespace":"{}","retained":false,"authorized":false}}"#,
+                    proof::NAMESPACE
+                );
+            } else {
+                println!("{token}");
+            }
+        }
+        ["proof", "verify"] => {
+            let input = bounded_input(io::stdin().lock()).map_err(|_| {
+                eprintln!("Proof input rejected.");
+                2
+            })?;
+            match proof::verify(&input) {
+                Ok(()) => {
+                    if json {
+                        println!(
+                            r#"{{"schema":1,"status":"signature_matches_supplied_tuple","freshness_verified":false,"trusted":false,"authorized":false}}"#
+                        );
+                    } else {
+                        println!("Signature matches supplied tuple; freshness, trust and authorization not established.");
+                    }
+                }
+                Err(e) => {
+                    if json {
+                        println!(
+                            r#"{{"schema":1,"status":"{}","freshness_verified":false,"trusted":false,"authorized":false}}"#,
+                            e.label()
+                        );
+                    } else {
+                        eprintln!("Proof rejected: {}", e.label());
+                    }
+                    return Err(2);
+                }
             }
         }
         ["policy", "default"] => {
