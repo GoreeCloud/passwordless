@@ -178,6 +178,19 @@ pub fn advance(
     digest: &str,
     key: &str,
 ) -> Result<State, Error> {
+    advance_recorded(path, old, new, digest, key, |_, _| Ok(()))
+}
+// The caller may hold the ledger lock. Validate its prior state before
+// staging, then record the successor before publishing the active record.
+// Any recording/publication failure after staging retains the authority lock.
+pub(crate) fn advance_recorded(
+    path: &Path,
+    old: &Path,
+    new: &Path,
+    digest: &str,
+    key: &str,
+    mut record: impl FnMut(&State, bool) -> Result<(), Error>,
+) -> Result<State, Error> {
     if !hex(digest) {
         return Err(Error::Input);
     }
@@ -187,7 +200,7 @@ pub fn advance(
             return Err(Error::Conflict);
         }
         check(&r, old)?;
-        // Failed successor staging leaves old authority untouched; destination may require inspection.
+        record(&r, false)?;
         let v = trust::successor(old, new, &r.principal, digest, key)
             .map_err(|_| Error::Verification)?;
         if r.version.checked_add(1) != Some(v.version) {
@@ -195,11 +208,13 @@ pub fn advance(
         }
         r.digest = v.digest;
         r.version = v.version;
-        check(&r, new)?;
+        check(&r, new).map_err(|_| Error::Store)?;
+        record(&r, true).map_err(|_| Error::Store)?;
         write(s, &r, true)?;
         Ok(r)
     })
 }
+
 pub fn issue(
     path: &Path,
     reg: &Path,

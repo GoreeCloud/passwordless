@@ -13,3 +13,5 @@ Registry transaction acquisition and inventory failures now retain the operation
 TrustLedger is now a fifth supported RecoveryGuard store kind; ledger records are validated through the complete chain parser.
 
 RecoveryGuard supports freshguard as a sixth store kind, including structural validation of the active or inactive record. Inspection does not prove challenge freshness or permission to restore consumed state.
+
+Coordinated ledger revoke may leave a staged successor or a ledger-ahead interruption. Preserve both lock markers and independently compare authority, ledger and snapshot evidence; do not roll back trust or delete locks automatically.
