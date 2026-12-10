@@ -20,3 +20,5 @@ The evidence is computed from the same descriptor-anchored reconciliation observ
 Preserve both operation markers and all published records. Do not interpret signature validity as identity enrollment, separation of duties, authority to execute, proof of marker liveness, or permission to restore old state. Local wall clock, filesystem and independent retained evidence are trusted. Sequential observations do not establish an atomic cross-store snapshot and cannot exclude transient or same-UID changes. Read access times and temporary public scratch files may change. No general KRL proof, power-loss qualification, production authorization, distributed freshness or rollback resistance. Tests use disposable keys and reconstructed ledger-ahead fixtures; existing injected failure tests still cover the actual publication boundary.
 
 RecoveryToken adds single-use review challenges, not an execution token. See [RECOVERYTOKEN.md](RECOVERYTOKEN.md).
+
+Reviewer verification rejects candidate explicit-key KRL members and the current CA key; see [RECOVERYJOURNAL.md](RECOVERYJOURNAL.md).

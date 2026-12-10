@@ -21,7 +21,7 @@ fn hex(s: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 impl Context<'_> {
-    fn evidence(&self, key: &str) -> Result<String, fresh::Error> {
+    fn evidence(&self, key: &str, reviewer: Option<&str>) -> Result<String, fresh::Error> {
         if ![self.head, self.old_digest, self.new_digest, self.nonce]
             .iter()
             .all(|s| hex(s))
@@ -38,6 +38,7 @@ impl Context<'_> {
                 old_digest: self.old_digest,
                 new_digest: self.new_digest,
                 key,
+                reviewer,
             },
         )
         .map_err(|_| fresh::Error::Context)
@@ -61,7 +62,7 @@ fn prepare_inner(
     if !(1..=MAX_TTL).contains(&ttl) {
         return Err(fresh::Error::Input);
     }
-    let evidence = c.evidence(key)?;
+    let evidence = c.evidence(key, None)?;
     let issued = fresh::now()?;
     let expires = issued.checked_add(ttl).ok_or(fresh::Error::Time)?;
     Ok(c.message(&evidence, issued, expires, namespace))
@@ -110,14 +111,14 @@ fn verify_inner(
     }
     let start = fresh::now()?;
     fresh::time_window(issued, expires, start)?;
-    let e = c.evidence(key)?;
+    let e = c.evidence(key, Some(&approver))?;
     let supplied = fields.join("\n") + "\n";
     if supplied != c.message(&e, issued, expires, namespace) || exact.is_some_and(|m| m != supplied)
     {
         return Err(Error::Context);
     }
     proof::verify_message(&approver, &supplied, sig, namespace).map_err(|_| Error::Signature)?;
-    if c.evidence(key)? != e {
+    if c.evidence(key, Some(&approver))? != e {
         return Err(Error::Context);
     }
     let end = fresh::now()?;

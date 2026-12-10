@@ -359,7 +359,7 @@ pub fn prove(
     let nominated = ca_key(revoked)?;
     let a = Store::open(old).map_err(store)?;
     let b = Store::open(new).map_err(store)?;
-    prove_store(&a, &b, p, old_digest, new_digest, &nominated)
+    prove_store(&a, &b, p, old_digest, new_digest, &nominated, None)
 }
 pub(crate) fn prove_store(
     a: &Store,
@@ -368,6 +368,7 @@ pub(crate) fn prove_store(
     old_digest: &str,
     new_digest: &str,
     nominated: &str,
+    reviewer: Option<&str>,
 ) -> Result<AdditiveProof, Error> {
     if a.identity().map_err(store)? == b.identity().map_err(store)? {
         return Err(Error::Input);
@@ -399,6 +400,12 @@ pub(crate) fn prove_store(
         || new_set.keys.len() != old_set.keys.len() + 1
     {
         return Err(Error::Rejected);
+    }
+    if let Some(reviewer) = reviewer {
+        let raw = crate::trustproof::raw_key(reviewer)?;
+        if new_set.keys.contains(&raw) || reviewer == anchor.1 {
+            return Err(Error::Rejected);
+        }
     }
     let added = new_set
         .keys

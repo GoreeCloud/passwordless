@@ -102,8 +102,8 @@ impl Active {
         self.message.lines().nth(3)?.strip_prefix("nonce=")
     }
 }
-fn load(s: &Store) -> Result<Option<Active>, Error> {
-    Active::decode(&s.read(FORMAT.name)?)
+fn load(s: &Store) -> Result<Journal, Error> {
+    Journal::decode(&s.read(FORMAT.name)?)
 }
 pub fn issue(
     path: &Path,
@@ -120,8 +120,12 @@ pub fn issue(
         return Err(Error::Rejected);
     }
     FORMAT.locked(path, |s, exists| {
-        if exists {
-            load(s)?;
+        let mut j = if exists { load(s)? } else { Journal::empty() };
+        if j.pending() {
+            return Err(Error::Store);
+        }
+        if j.entries.len() == LIMIT {
+            return Err(Error::Rejected);
         }
         let nonce = local::random_hex()?;
         let ctx = recoveryapprove::Context {
@@ -140,11 +144,19 @@ pub fn issue(
             message,
         };
         a.live()?;
-        let encoded = a.encode();
-        Active::decode(&encoded)?;
-        FORMAT.publish(s, &encoded, exists)?;
-        a.live()?;
-        Ok(a.message)
+        let entry = Entry::active(&a)?;
+        if j.entries.iter().any(|e| e.nonce == entry.nonce) {
+            return Err(Error::Store);
+        }
+        if j.active.is_some() {
+            j.entries.last_mut().ok_or(Error::Store)?.outcome = "superseded".into();
+        }
+        let message = a.message.clone();
+        j.entries.push(entry);
+        j.active = Some(a);
+        j.save(s, exists)?;
+        j.active.as_ref().ok_or(Error::Store)?.live()?;
+        Ok(message)
     })
 }
 pub fn verify(path: &Path, c: &recoveryapprove::Context<'_>, input: &str) -> Result<(), Error> {
@@ -155,16 +167,201 @@ pub fn verify(path: &Path, c: &recoveryapprove::Context<'_>, input: &str) -> Res
         if !exists {
             return Err(Error::Inactive);
         }
-        let a = load(s)?.ok_or(Error::Inactive)?;
+        let mut j = load(s)?;
+        if j.pending() {
+            return Err(Error::Store);
+        }
+        let a = j.active.take().ok_or(Error::Inactive)?;
         if a.nonce() != Some(c.nonce) {
             return Err(Error::Context);
         }
-        FORMAT.publish(s, INACTIVE, true)?;
-        a.live()?;
-        recoveryapprove::verify_token(c, &a.pin, input, &a.message).map_err(|_| Error::Rejected)?;
-        a.live()
+        j.entries.last_mut().ok_or(Error::Store)?.outcome = "consumed_pending".into();
+        j.save(s, true)?;
+        let result = (|| {
+            a.live()?;
+            recoveryapprove::verify_token(c, &a.pin, input, &a.message)
+                .map_err(|_| Error::Rejected)?;
+            a.live()
+        })();
+        let outcome = match result {
+            Ok(()) => "verified",
+            Err(Error::Expired) => "expired",
+            Err(Error::Store) => return result,
+            Err(_) => "rejected",
+        };
+        j.entries.last_mut().ok_or(Error::Store)?.outcome = outcome.into();
+        j.save(s, true)?;
+        result
     })
 }
 pub(crate) fn diagnostic_record(s: &Store) -> bool {
-    load(s).is_ok()
+    load(s).is_ok_and(|j| !j.pending())
+}
+
+// Each entry is a single challenge lifecycle. State and history share one
+// atomic publication, so no separate audit store can fall behind consumption.
+const JOURNAL_HEADER: &str = "recovery-journal=1\n";
+const LIMIT: usize = 64;
+#[derive(Debug, PartialEq, Eq)]
+struct Entry {
+    nonce: String,
+    evidence: String,
+    pin: String,
+    outcome: String,
+}
+impl Entry {
+    fn active(a: &Active) -> Result<Self, Error> {
+        Ok(Self {
+            nonce: a.nonce().ok_or(Error::Store)?.into(),
+            evidence: a
+                .message
+                .lines()
+                .nth(2)
+                .and_then(|s| s.strip_prefix("evidence="))
+                .ok_or(Error::Store)?
+                .into(),
+            pin: a.pin.clone(),
+            outcome: "active".into(),
+        })
+    }
+    fn line(&self) -> String {
+        format!(
+            "entry={} {} {} {}\n",
+            self.nonce, self.evidence, self.pin, self.outcome
+        )
+    }
+}
+struct Journal {
+    entries: Vec<Entry>,
+    active: Option<Active>,
+}
+impl Journal {
+    fn empty() -> Self {
+        Self {
+            entries: Vec::new(),
+            active: None,
+        }
+    }
+    fn encode(&self) -> String {
+        let mut out = JOURNAL_HEADER.to_owned();
+        for e in &self.entries {
+            out.push_str(&e.line());
+        }
+        out.push_str("state\n");
+        out.push_str(
+            &self
+                .active
+                .as_ref()
+                .map_or_else(|| INACTIVE.into(), Active::encode),
+        );
+        out
+    }
+    fn decode(s: &str) -> Result<Self, Error> {
+        // Legacy stores are accepted; no nonexistent historical events are inferred.
+        if !s.starts_with(JOURNAL_HEADER) {
+            let active = Active::decode(s)?;
+            let entries = active
+                .as_ref()
+                .map(Entry::active)
+                .transpose()?
+                .into_iter()
+                .collect();
+            return Ok(Self { entries, active });
+        }
+        let (history, state) = s
+            .strip_prefix(JOURNAL_HEADER)
+            .ok_or(Error::Store)?
+            .split_once("state\n")
+            .ok_or(Error::Store)?;
+        let active = Active::decode(state)?;
+        let mut entries: Vec<Entry> = Vec::new();
+        for line in history.lines() {
+            let f: Vec<_> = line
+                .strip_prefix("entry=")
+                .ok_or(Error::Store)?
+                .split(' ')
+                .collect();
+            if f.len() != 4
+                || !f[..3].iter().all(|v| freshguard::hex(v))
+                || !matches!(
+                    f[3],
+                    "active"
+                        | "superseded"
+                        | "consumed_pending"
+                        | "verified"
+                        | "rejected"
+                        | "expired"
+                )
+                || entries.len() == LIMIT
+                || entries.iter().any(|e| e.nonce == f[0])
+                || entries
+                    .last()
+                    .is_some_and(|e| matches!(e.outcome.as_str(), "active" | "consumed_pending"))
+            {
+                return Err(Error::Store);
+            }
+            entries.push(Entry {
+                nonce: f[0].into(),
+                evidence: f[1].into(),
+                pin: f[2].into(),
+                outcome: f[3].into(),
+            });
+        }
+        if let Some(a) = &active {
+            if entries.last() != Some(&Entry::active(a)?) {
+                return Err(Error::Store);
+            }
+        } else if entries.last().is_some_and(|e| e.outcome == "active") {
+            return Err(Error::Store);
+        }
+        let j = Self { entries, active };
+        if j.encode() != s {
+            return Err(Error::Store);
+        }
+        Ok(j)
+    }
+    fn pending(&self) -> bool {
+        self.entries
+            .last()
+            .is_some_and(|e| e.outcome == "consumed_pending")
+    }
+    fn save(&self, s: &Store, replace: bool) -> Result<(), Error> {
+        let encoded = self.encode();
+        Self::decode(&encoded)?;
+        FORMAT.publish(s, &encoded, replace)
+    }
+}
+pub struct Summary {
+    pub entries: usize,
+    pub verified: usize,
+    pub rejected: usize,
+    pub expired: usize,
+    pub superseded: usize,
+    pub latest: &'static str,
+}
+pub fn status(path: &Path) -> Result<Summary, Error> {
+    FORMAT.locked(path, |s, exists| {
+        if !exists {
+            return Err(Error::Inactive);
+        }
+        let j = load(s)?;
+        let count = |v: &str| j.entries.iter().filter(|e| e.outcome == v).count();
+        let latest = match j.entries.last().map(|e| e.outcome.as_str()) {
+            Some("active") => "active",
+            Some("consumed_pending") => "consumed_pending",
+            Some("verified") => "verified",
+            Some("rejected") => "rejected",
+            Some("expired") => "expired",
+            Some("superseded") => "superseded",
+            _ => "no_recorded_history",
+        };
+        Ok(Summary {
+            entries: j.entries.len(),
+            verified: count("verified"),
+            rejected: count("rejected"),
+            expired: count("expired"),
+            superseded: count("superseded"),
+            latest,
+        })
+    })
 }
