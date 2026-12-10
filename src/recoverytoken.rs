@@ -311,7 +311,11 @@ impl Journal {
             if entries.last() != Some(&Entry::active(a)?) {
                 return Err(Error::Store);
             }
-        } else if entries.last().is_some_and(|e| e.outcome == "active") {
+        } else if entries
+            .last()
+            .is_some_and(|e| matches!(e.outcome.as_str(), "active" | "superseded"))
+        {
+            // Supersession is atomic with issuance of a successor.
             return Err(Error::Store);
         }
         let j = Self { entries, active };
@@ -364,4 +368,26 @@ pub fn status(path: &Path) -> Result<Summary, Error> {
             latest,
         })
     })
+}
+
+#[cfg(test)]
+mod journal_shape_tests {
+    use super::*;
+
+    #[test]
+    fn superseded_entry_requires_successor() {
+        let entry = |nonce: &str, outcome: &str| Entry {
+            nonce: nonce.repeat(64),
+            evidence: "b".repeat(64),
+            pin: "c".repeat(64),
+            outcome: outcome.into(),
+        };
+        let mut journal = Journal {
+            entries: vec![entry("a", "superseded")],
+            active: None,
+        };
+        assert!(Journal::decode(&journal.encode()).is_err());
+        journal.entries.push(entry("d", "rejected"));
+        assert!(Journal::decode(&journal.encode()).is_ok());
+    }
 }
