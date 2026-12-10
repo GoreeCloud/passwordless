@@ -30,3 +30,5 @@ See [CertFlow](docs/CERTFLOW.md) for certificate-backed single-use local challen
 See [TrustSync](docs/TRUSTSYNC.md) for immutable additive local revocation revisions; no automatic activation.
 
 See [TrustAuthority](docs/TRUSTAUTHORITY.md) for managed owner-local active trust revision selection.
+
+See [PolicyVault](docs/POLICYVAULT.md) for bounded, conflict-aware owner-local policy revisions.

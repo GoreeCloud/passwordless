@@ -19,3 +19,5 @@ CertFlow development subset: single-use certificate challenge, registered subjec
 TrustSync development subset: snapshot digest/version inspection and create-only additive revocation successors, expected parent digest check, interrupted-stage refusal. No trust freshness or active selection enforcement.
 
 TrustAuthority development subset: local active revision record, additive revocation activation and authority-bound managed single-use certificate verification; no production authorization or global freshness.
+
+PolicyVault development subset: 64-revision local history, opaque revision tokens, tighten-only updates, shared policy-store lock and PassSigner compatibility. No production policy enforcement or distributed authority.

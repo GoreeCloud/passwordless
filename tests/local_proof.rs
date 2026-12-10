@@ -237,3 +237,192 @@ fn fifo_rejected_without_waiting() {
         .success());
     assert_eq!(cli(&["policy", "show", d.path()], b"").0, 2);
 }
+
+#[test]
+fn vault_revision_history_and_legacy_reader() {
+    let d = Fixture::new();
+    let p = gc_passwordless::policy::DEFAULT;
+    let q = p.replace("=900", "=600");
+    let (c, o) = cli(&["vault", "init", d.path()], p.as_bytes());
+    assert_eq!(c, 0, "{o}");
+    let rev = o.lines().next().unwrap().to_owned();
+    assert_eq!(cli(&["policy", "show", d.path()], b""), (0, p.into()));
+    let (c, o) = cli(&["vault", "update", d.path(), &rev], q.as_bytes());
+    assert_eq!(c, 0, "{o}");
+    let next = o.lines().next().unwrap().to_owned();
+    assert_ne!(rev, next);
+    assert_eq!(cli(&["policy", "show", d.path()], b""), (0, q.clone()));
+    let (c, h) = cli(&["--json", "vault", "history", d.path()], b"");
+    assert_eq!(c, 0);
+    assert!(h.contains(&rev) && h.contains(&next));
+    assert_eq!(cli(&["vault", "update", d.path(), &rev], q.as_bytes()).0, 2);
+    assert_eq!(
+        cli(&["vault", "update", d.path(), &next], p.as_bytes()).0,
+        2
+    );
+    assert_eq!(
+        cli(&["vault", "update", d.path(), &next], q.as_bytes()).0,
+        2
+    );
+    assert_eq!(cli(&["policy", "save", d.path()], p.as_bytes()).0, 2);
+    assert_eq!(fs::read_dir(&d.0).unwrap().count(), 1);
+    assert_eq!(
+        fs::metadata(d.0.join("policy-vault.conf"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+}
+#[test]
+fn vault_concurrent_update_only_one_wins() {
+    let d = Fixture::new();
+    let p = gc_passwordless::policy::DEFAULT;
+    let a = p.replace("=900", "=600");
+    let b = p.replace("=900", "=300");
+    let (c, o) = cli(&["vault", "init", d.path()], p.as_bytes());
+    assert_eq!(c, 0);
+    let rev = o.lines().next().unwrap();
+    let (x, y) = std::thread::scope(|s| {
+        let x = s.spawn(|| cli(&["vault", "update", d.path(), rev], a.as_bytes()));
+        let y = s.spawn(|| cli(&["vault", "update", d.path(), rev], b.as_bytes()));
+        (x.join().unwrap(), y.join().unwrap())
+    });
+    assert!(matches!((x.0, y.0), (0, 2) | (2, 0)));
+    let (_, h) = cli(&["vault", "history", d.path()], b"");
+    assert_eq!(h.lines().count(), 14);
+}
+#[test]
+fn vault_and_legacy_creation_conflict() {
+    let d = Fixture::new();
+    let p = gc_passwordless::policy::DEFAULT;
+    let (x, y) = std::thread::scope(|s| {
+        let x = s.spawn(|| cli(&["vault", "init", d.path()], p.as_bytes()));
+        let y = s.spawn(|| cli(&["policy", "save", d.path()], p.as_bytes()));
+        (x.join().unwrap(), y.join().unwrap())
+    });
+    assert!(matches!((x.0, y.0), (0, 2) | (2, 0)));
+    assert_eq!(fs::read_dir(&d.0).unwrap().count(), 1);
+    assert_eq!(cli(&["policy", "show", d.path()], b"").0, 0);
+}
+#[test]
+fn vault_interruption_and_corruption_refused() {
+    let d = Fixture::new();
+    let p = gc_passwordless::policy::DEFAULT;
+    assert_eq!(cli(&["vault", "init", d.path()], p.as_bytes()).0, 0);
+    let file = d.0.join("policy-vault.conf");
+    let before = fs::read(&file).unwrap();
+    let lock = d.0.join(".policy-lock");
+    fs::write(&lock, b"interrupted").unwrap();
+    assert_eq!(cli(&["policy", "show", d.path()], b"").0, 2);
+    assert_eq!(cli(&["vault", "status", d.path()], b"").0, 2);
+    assert!(lock.exists());
+    assert_eq!(fs::read(&file).unwrap(), before);
+    fs::remove_file(lock).unwrap();
+    fs::write(&file, b"policy-vault=1\nrevision=invalid\n").unwrap();
+    assert_eq!(cli(&["vault", "history", d.path()], b"").0, 2);
+    assert_eq!(cli(&["policy", "show", d.path()], b"").0, 2);
+}
+#[test]
+fn vault_passsigner_uses_current_ceiling() {
+    let d = Fixture::new();
+    let k = Fixture::new();
+    let key = k.key("test");
+    let data = fs::read(key.with_extension("pub")).unwrap();
+    let p = gc_passwordless::policy::DEFAULT;
+    let (c, o) = cli(&["vault", "init", d.path()], p.as_bytes());
+    assert_eq!(c, 0);
+    let rev = o.lines().next().unwrap();
+    assert_eq!(
+        cli(&["signer", "fixture", d.path(), "fixture", "120"], &data).0,
+        0
+    );
+    assert_eq!(
+        cli(
+            &["vault", "update", d.path(), rev],
+            p.replace("=900", "=60").as_bytes()
+        )
+        .0,
+        0
+    );
+    assert_eq!(
+        cli(&["signer", "fixture", d.path(), "fixture", "120"], &data).0,
+        2
+    );
+    assert_eq!(
+        cli(&["signer", "fixture", d.path(), "fixture", "60"], &data).0,
+        0
+    );
+}
+#[test]
+fn vault_history_capacity_is_bounded() {
+    let d = Fixture::new();
+    let p = gc_passwordless::policy::DEFAULT;
+    let (c, o) = cli(&["vault", "init", d.path()], p.as_bytes());
+    assert_eq!(c, 0);
+    let mut rev = o.lines().next().unwrap().to_owned();
+    for i in 1..64 {
+        let q = p.replace("=900", &format!("={}", 900 - i));
+        let (c, o) = cli(&["vault", "update", d.path(), &rev], q.as_bytes());
+        assert_eq!(c, 0, "{o}");
+        rev = o.lines().next().unwrap().to_owned();
+    }
+    let (c, o) = cli(
+        &["--json", "vault", "update", d.path(), &rev],
+        p.replace("=900", "=800").as_bytes(),
+    );
+    assert_eq!(c, 2);
+    assert!(o.contains("policy_history_full"));
+    assert_eq!(
+        cli(&["vault", "history", d.path()], b"").1.lines().count(),
+        64 * 7
+    );
+}
+
+#[test]
+fn vault_offline_tightening_and_unsafe_file() {
+    let d = Fixture::new();
+    let p = gc_passwordless::policy::DEFAULT
+        .replace("offline_ttl_seconds=0", "offline_ttl_seconds=120");
+    let (c, o) = cli(&["vault", "init", d.path()], p.as_bytes());
+    assert_eq!(c, 0);
+    let rev = o.lines().next().unwrap();
+    let next = p.replace("offline_ttl_seconds=120", "offline_ttl_seconds=60");
+    let (c, o) = cli(&["vault", "update", d.path(), rev], next.as_bytes());
+    assert_eq!(c, 0);
+    let rev = o.lines().next().unwrap();
+    let file = d.0.join("policy-vault.conf");
+    let before = fs::read(&file).unwrap();
+    assert_eq!(cli(&["vault", "update", d.path(), rev], p.as_bytes()).0, 2);
+    assert_eq!(fs::read(&file).unwrap(), before);
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(cli(&["vault", "status", d.path()], b"").0, 2);
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    let target = Fixture::new();
+    let moved = target.0.join("saved");
+    fs::rename(&file, &moved).unwrap();
+    symlink(&moved, &file).unwrap();
+    assert_eq!(cli(&["policy", "show", d.path()], b"").0, 2);
+    assert_eq!(fs::read(&moved).unwrap(), before);
+}
+#[test]
+fn vault_pending_marker_blocks_signer() {
+    let d = Fixture::new();
+    let keys = Fixture::new();
+    let k = keys.key("test");
+    let p = gc_passwordless::policy::DEFAULT;
+    assert_eq!(cli(&["vault", "init", d.path()], p.as_bytes()).0, 0);
+    let marker = d.0.join(".policy-vault-pending");
+    fs::write(&marker, b"interrupted").unwrap();
+    assert_eq!(
+        cli(
+            &["signer", "fixture", d.path(), "fixture", "60"],
+            &fs::read(k.with_extension("pub")).unwrap()
+        )
+        .0,
+        2
+    );
+    assert!(marker.exists());
+    assert!(d.0.join("policy-vault.conf").exists());
+}

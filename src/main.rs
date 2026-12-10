@@ -3,10 +3,10 @@ use gc_passwordless::{
     assess, bounded_input, credential, local, migration_status, policy, proof, registry,
     ssh_profile, trust, CHECKS,
 };
-use gc_passwordless::{authority, signer};
+use gc_passwordless::{authority, policyvault, signer};
 use std::{env, fs, io, process::ExitCode};
 
-const HELP: &str = "GoreeCloud Passwordless — owner-local development foundation\n\nUsage: gc-passwordless [--json] <status|doctor|capabilities|audit ssh-config|migrate --dry-run|policy default|policy check|device inspect|cert inspect|policy save DIR|policy show DIR|proof challenge|proof verify|device enroll DIR|device status DIR ID|device revoke DIR ID|nonce issue DIR ID SESSION TTL|nonce verify DIR ID SESSION|trust anchor DIR PRINCIPAL|trust krl DIR|trust status DIR|cert verify DIR PRINCIPAL CHALLENGE|ssh profile|signer fixture POLICY_DIR PRINCIPAL TTL|certflow issue REG TRUST ID SESSION PRINCIPAL TTL|certflow verify REG TRUST ID SESSION PRINCIPAL|trust revision DIR PRINCIPAL|trust successor OLD NEW PRINCIPAL EXPECTED_DIGEST|authority init DIR SNAP PRINCIPAL DIGEST|authority status DIR|authority revoke DIR OLD NEW DIGEST|authority issue DIR REG SNAP ID SESSION TTL|authority verify DIR REG SNAP ID SESSION>\n       gc-passwordless --help | --version\n\nAudit and migration read an untrusted normalized sshd -T transcript from stdin.\nPolicy check and public credential inspection also read explicit stdin.\nPolicy save and registry operations write only explicit owner-local stores. No host changes, production credential issuance, authentication or authorization. Signer fixture creates disposable CA certificates only.\n";
+const HELP: &str = "GoreeCloud Passwordless — owner-local development foundation\n\nUsage: gc-passwordless [--json] <status|doctor|capabilities|audit ssh-config|migrate --dry-run|policy default|policy check|device inspect|cert inspect|policy save DIR|policy show DIR|proof challenge|proof verify|device enroll DIR|device status DIR ID|device revoke DIR ID|nonce issue DIR ID SESSION TTL|nonce verify DIR ID SESSION|trust anchor DIR PRINCIPAL|trust krl DIR|trust status DIR|cert verify DIR PRINCIPAL CHALLENGE|ssh profile|signer fixture POLICY_DIR PRINCIPAL TTL|certflow issue REG TRUST ID SESSION PRINCIPAL TTL|certflow verify REG TRUST ID SESSION PRINCIPAL|trust revision DIR PRINCIPAL|trust successor OLD NEW PRINCIPAL EXPECTED_DIGEST|authority init DIR SNAP PRINCIPAL DIGEST|authority status DIR|authority revoke DIR OLD NEW DIGEST|authority issue DIR REG SNAP ID SESSION TTL|authority verify DIR REG SNAP ID SESSION|vault init DIR|vault status DIR|vault update DIR EXPECTED_REVISION|vault history DIR>\n       gc-passwordless --help | --version\n\nAudit and migration read an untrusted normalized sshd -T transcript from stdin.\nPolicy check and public credential inspection also read explicit stdin.\nPolicy save and registry operations write only explicit owner-local stores. No host changes, production credential issuance, authentication or authorization. Signer fixture creates disposable CA certificates only.\n";
 
 fn presence(path: &str) -> &'static str {
     match fs::symlink_metadata(path) {
@@ -59,6 +59,28 @@ fn authority_output(r: authority::State, json: bool) {
         println!("{}\n{}\n{}", r.id, r.digest, r.version);
     }
 }
+fn vault_error(e: policyvault::Error, json: bool) -> u8 {
+    if json {
+        println!(
+            r#"{{"schema":1,"status":"{}","authorized":false}}"#,
+            e.label()
+        );
+    } else {
+        eprintln!("PolicyVault operation rejected: {}", e.label());
+    }
+    2
+}
+fn vault_output(r: &policyvault::Revision, json: bool) {
+    if json {
+        println!(
+            r#"{{"schema":1,"status":"local_policy_revision","revision":"{}","certificate_ttl_seconds":{},"offline_ttl_seconds":{},"authorized":false}}"#,
+            r.id, r.policy.certificate_ttl_seconds, r.policy.offline_ttl_seconds
+        );
+    } else {
+        println!("{}", r.id);
+        print!("{}", policy::canonical(r.policy));
+    }
+}
 fn run() -> Result<(), u8> {
     let mut args: Vec<String> = env::args_os()
         .skip(1)
@@ -97,12 +119,49 @@ fn run() -> Result<(), u8> {
         ["capabilities"] => {
             if json {
                 println!(
-                    r#"{{"schema":1,"implemented":["status","doctor","capabilities","audit ssh-config","migrate --dry-run","policy default","policy check","device inspect","cert inspect","policy save DIR","policy show DIR","proof challenge","proof verify","device enroll DIR","device status DIR ID","device revoke DIR ID","nonce issue DIR ID SESSION TTL","nonce verify DIR ID SESSION","trust anchor DIR PRINCIPAL","trust krl DIR","trust status DIR","cert verify DIR PRINCIPAL CHALLENGE","ssh profile","signer fixture POLICY_DIR PRINCIPAL TTL","certflow issue REG TRUST ID SESSION PRINCIPAL TTL","certflow verify REG TRUST ID SESSION PRINCIPAL","trust revision DIR PRINCIPAL","trust successor OLD NEW PRINCIPAL EXPECTED_DIGEST","authority init DIR SNAP PRINCIPAL DIGEST","authority status DIR","authority revoke DIR OLD NEW DIGEST","authority issue DIR REG SNAP ID SESSION TTL","authority verify DIR REG SNAP ID SESSION"],"credential_issuance":false,"fixture_certificate_issuance":true,"host_mutation":false}}"#
+                    r#"{{"schema":1,"implemented":["status","doctor","capabilities","audit ssh-config","migrate --dry-run","policy default","policy check","device inspect","cert inspect","policy save DIR","policy show DIR","proof challenge","proof verify","device enroll DIR","device status DIR ID","device revoke DIR ID","nonce issue DIR ID SESSION TTL","nonce verify DIR ID SESSION","trust anchor DIR PRINCIPAL","trust krl DIR","trust status DIR","cert verify DIR PRINCIPAL CHALLENGE","ssh profile","signer fixture POLICY_DIR PRINCIPAL TTL","certflow issue REG TRUST ID SESSION PRINCIPAL TTL","certflow verify REG TRUST ID SESSION PRINCIPAL","trust revision DIR PRINCIPAL","trust successor OLD NEW PRINCIPAL EXPECTED_DIGEST","authority init DIR SNAP PRINCIPAL DIGEST","authority status DIR","authority revoke DIR OLD NEW DIGEST","authority issue DIR REG SNAP ID SESSION TTL","authority verify DIR REG SNAP ID SESSION","vault init DIR","vault status DIR","vault update DIR EXPECTED_REVISION","vault history DIR"],"credential_issuance":false,"fixture_certificate_issuance":true,"host_mutation":false}}"#
                 );
             } else {
                 println!(
-                    "status, doctor, capabilities, audit ssh-config, migrate --dry-run, policy default, policy check, device inspect, cert inspect, policy save DIR, policy show DIR, proof challenge, proof verify, device enroll/status/revoke, nonce issue/verify, trust anchor/krl/status, cert verify, ssh profile, signer fixture, certflow issue/verify, trust revision/successor, authority init/status/revoke/issue/verify"
+                    "status, doctor, capabilities, audit ssh-config, migrate --dry-run, policy default, policy check, device inspect, cert inspect, policy save DIR, policy show DIR, proof challenge, proof verify, device enroll/status/revoke, nonce issue/verify, trust anchor/krl/status, cert verify, ssh profile, signer fixture, certflow issue/verify, trust revision/successor, authority init/status/revoke/issue/verify, vault init/status/update/history"
                 );
+            }
+        }
+        ["vault", "init", dir] | ["vault", "update", dir, _] => {
+            let input = bounded_input(io::stdin().lock())
+                .map_err(|_| vault_error(policyvault::Error::Input, json))?;
+            let p = std::path::Path::new(dir);
+            let r = if parts[1] == "init" {
+                policyvault::init(p, &input)
+            } else {
+                policyvault::update(p, parts[3], &input)
+            }
+            .map_err(|e| vault_error(e, json))?;
+            vault_output(&r, json);
+        }
+        ["vault", "status", dir] | ["vault", "history", dir] => {
+            let h = policyvault::history(std::path::Path::new(dir))
+                .map_err(|e| vault_error(e, json))?;
+            if parts[1] == "status" {
+                vault_output(h.last().ok_or(2u8)?, json);
+            } else if json {
+                print!(
+                    r#"{{"schema":1,"status":"local_policy_history","authorized":false,"revisions":["#
+                );
+                for (i, r) in h.iter().enumerate() {
+                    if i > 0 {
+                        print!(",");
+                    }
+                    print!(
+                        r#"{{"revision":"{}","certificate_ttl_seconds":{},"offline_ttl_seconds":{}}}"#,
+                        r.id, r.policy.certificate_ttl_seconds, r.policy.offline_ttl_seconds
+                    );
+                }
+                println!("]}}");
+            } else {
+                for r in h {
+                    vault_output(&r, false);
+                }
             }
         }
         ["authority", "init", dir, snap, p, digest] => {
