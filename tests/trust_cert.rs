@@ -2368,3 +2368,314 @@ fn recoveryapprove_refuses_unapproved_key_and_time() {
         );
     }
 }
+
+const TOKEN_NS: &str = "goreecloud-passwordless-recoverytoken-v1";
+fn token_nonce(m: &str) -> &str {
+    m.lines().nth(3).unwrap().strip_prefix("nonce=").unwrap()
+}
+#[test]
+fn recoverytoken_single_use_and_namespace() {
+    let (old, _k, a, l, new, user, signer, h, od, nd) = approve_fixture();
+    let t = Temp::new();
+    let key = fs::read(user.with_extension("pub")).unwrap();
+    let pin = fresh_pin(&signer);
+    let issue = [
+        "recover",
+        "token-issue",
+        t.path(),
+        l.path(),
+        a.path(),
+        old.path(),
+        new.path(),
+        &h,
+        &od,
+        &nd,
+        &pin,
+        "120",
+    ];
+    let (c, m) = cli(&issue, &key);
+    assert_eq!(c, 0, "{m}");
+    let n = token_nonce(&m);
+    let mut payload = key.clone();
+    payload.extend(fresh_payload(&signer, &m, TOKEN_NS));
+    let verify = [
+        "--json",
+        "recover",
+        "token-verify",
+        t.path(),
+        l.path(),
+        a.path(),
+        old.path(),
+        new.path(),
+        &h,
+        &od,
+        &nd,
+        n,
+    ];
+    let mut wrong = verify;
+    wrong[11] = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+    assert_eq!(cli(&wrong, &payload).0, 2);
+    assert_eq!(
+        cli(
+            &[
+                "recover",
+                "verify",
+                l.path(),
+                a.path(),
+                old.path(),
+                new.path(),
+                &h,
+                &od,
+                &nd,
+                n,
+                &pin
+            ],
+            &payload
+        )
+        .0,
+        2
+    );
+    let (c, o) = cli(&verify, &payload);
+    assert_eq!(c, 0, "{o}");
+    assert!(
+        o.contains("\"single_use_consumed\":true") && o.contains("\"repair_authorized\":false")
+    );
+    assert!(cli(&verify, &payload)
+        .1
+        .contains("guard_challenge_not_active"));
+    assert_eq!(
+        fs::read(a.0.join(".authority-lock")).unwrap(),
+        b"fixture interrupted"
+    );
+    assert_eq!(
+        fs::read(l.0.join(".ledger-lock")).unwrap(),
+        b"fixture interrupted"
+    );
+    let (c, m2) = cli(&issue, &key);
+    assert_eq!(c, 0);
+    let (c, m3) = cli(&issue, &key);
+    assert_eq!(c, 0);
+    assert_ne!(token_nonce(&m2), token_nonce(&m3));
+    let mut prior = verify;
+    prior[11] = token_nonce(&m2);
+    let mut old_payload = key.clone();
+    old_payload.extend(fresh_payload(&signer, &m2, TOKEN_NS));
+    assert_eq!(cli(&prior, &old_payload).0, 2);
+    let mut current = verify;
+    current[11] = token_nonce(&m3);
+    let mut p = key.clone();
+    p.extend(fresh_payload(&signer, &m3, TOKEN_NS));
+    assert_eq!(cli(&current, &p).0, 0);
+}
+#[test]
+fn recoverytoken_invalid_attempts_and_exact_statement() {
+    let (old, k, a, l, new, user, signer, h, od, nd) = approve_fixture();
+    let t = Temp::new();
+    let key = fs::read(user.with_extension("pub")).unwrap();
+    let pin = fresh_pin(&signer);
+    let issue = [
+        "recover",
+        "token-issue",
+        t.path(),
+        l.path(),
+        a.path(),
+        old.path(),
+        new.path(),
+        &h,
+        &od,
+        &nd,
+        &pin,
+        "120",
+    ];
+    let mut bad_issue = issue;
+    let revoked_pin = fresh_pin(&user);
+    bad_issue[10] = &revoked_pin;
+    assert_eq!(cli(&bad_issue, &key).0, 2);
+    let wrong_signer = k.key("another-approver");
+    for mode in 0..4 {
+        let (c, m) = cli(&issue, &key);
+        assert_eq!(c, 0);
+        let n = token_nonce(&m);
+        let verify = [
+            "--json",
+            "recover",
+            "token-verify",
+            t.path(),
+            l.path(),
+            a.path(),
+            old.path(),
+            new.path(),
+            &h,
+            &od,
+            &nd,
+            n,
+        ];
+        let mut good = key.clone();
+        good.extend(fresh_payload(&signer, &m, TOKEN_NS));
+        let mut bad = key.clone();
+        match mode {
+            0 => bad.extend(b"invalid"),
+            1 => bad.extend(fresh_payload(&wrong_signer, &m, TOKEN_NS)),
+            2 => bad.extend(fresh_payload(&signer, &m, APPROVE_NS)),
+            _ => {
+                let expires = m
+                    .lines()
+                    .last()
+                    .unwrap()
+                    .strip_prefix("expires=")
+                    .unwrap()
+                    .parse::<u64>()
+                    .unwrap();
+                let altered = m.replace(
+                    &format!("expires={expires}\n"),
+                    &format!("expires={}\n", expires - 1),
+                );
+                bad.extend(fresh_payload(&signer, &altered, TOKEN_NS));
+            }
+        }
+        assert_eq!(cli(&verify, &bad).0, 2);
+        assert!(cli(&verify, &good).1.contains("guard_challenge_not_active"));
+    }
+}
+#[test]
+fn recoverytoken_concurrent_and_recovery_evidence() {
+    let (old, _k, a, l, new, user, signer, h, od, nd) = approve_fixture();
+    let t = Temp::new();
+    let key = fs::read(user.with_extension("pub")).unwrap();
+    let pin = fresh_pin(&signer);
+    let issue = [
+        "recover",
+        "token-issue",
+        t.path(),
+        l.path(),
+        a.path(),
+        old.path(),
+        new.path(),
+        &h,
+        &od,
+        &nd,
+        &pin,
+        "120",
+    ];
+    let (c, m) = cli(&issue, &key);
+    assert_eq!(c, 0);
+    let n = token_nonce(&m);
+    let mut payload = key.clone();
+    payload.extend(fresh_payload(&signer, &m, TOKEN_NS));
+    let verify = [
+        "--json",
+        "recover",
+        "token-verify",
+        t.path(),
+        l.path(),
+        a.path(),
+        old.path(),
+        new.path(),
+        &h,
+        &od,
+        &nd,
+        n,
+    ];
+    let receipt = || {
+        let (c, o) = cli(&["recover", "receipt", "recoverytoken", t.path()], b"");
+        assert_eq!(c, 0, "{o}");
+        o
+    };
+    let before = receipt();
+    let run = || cli(&verify, &payload);
+    let (x, y) = std::thread::scope(|s| {
+        let x = s.spawn(run);
+        let y = s.spawn(run);
+        (x.join().unwrap(), y.join().unwrap())
+    });
+    assert!(matches!((x.0, y.0), (0, 2) | (2, 0)));
+    assert_ne!(receipt(), before);
+    let (c, m) = cli(&issue, &key);
+    assert_eq!(c, 0);
+    let mut payload = key.clone();
+    payload.extend(fresh_payload(&signer, &m, TOKEN_NS));
+    let mut verify = verify;
+    verify[11] = token_nonce(&m);
+    fs::write(a.0.join(".authority-lock"), b"changed marker").unwrap();
+    assert_eq!(cli(&verify, &payload).0, 2);
+    assert!(cli(&verify, &payload)
+        .1
+        .contains("guard_challenge_not_active"));
+    let marker = t.0.join(".recoverytoken-lock");
+    fs::write(&marker, b"interrupted").unwrap();
+    fs::set_permissions(&marker, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(cli(&issue, &key).0, 2);
+    assert_eq!(
+        cli(&["recover", "receipt", "recoverytoken", t.path()], b"").0,
+        2
+    );
+    assert!(cli(
+        &["--json", "recover", "inspect", "recoverytoken", t.path()],
+        b""
+    )
+    .1
+    .contains("operation_present_or_interrupted"));
+    assert!(marker.exists());
+}
+#[test]
+fn recoverytoken_expired_and_boot_mismatch() {
+    let (old, _k, a, l, new, user, signer, h, od, nd) = approve_fixture();
+    let t = Temp::new();
+    let key = fs::read(user.with_extension("pub")).unwrap();
+    let pin = fresh_pin(&signer);
+    let mut issue = [
+        "recover",
+        "token-issue",
+        t.path(),
+        l.path(),
+        a.path(),
+        old.path(),
+        new.path(),
+        &h,
+        &od,
+        &nd,
+        &pin,
+        "120",
+    ];
+    for ttl in ["0", "121"] {
+        issue[11] = ttl;
+        assert_eq!(cli(&issue, &key).0, 2);
+    }
+    issue[11] = "1";
+    let (c, m) = cli(&issue, &key);
+    assert_eq!(c, 0, "{m}");
+    let mut payload = key.clone();
+    payload.extend(fresh_payload(&signer, &m, TOKEN_NS));
+    let mut verify = [
+        "--json",
+        "recover",
+        "token-verify",
+        t.path(),
+        l.path(),
+        a.path(),
+        old.path(),
+        new.path(),
+        &h,
+        &od,
+        &nd,
+        token_nonce(&m),
+    ];
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    assert!(cli(&verify, &payload).1.contains("guard_challenge_expired"));
+    issue[11] = "120";
+    let (c, m) = cli(&issue, &key);
+    assert_eq!(c, 0);
+    let mut payload = key.clone();
+    payload.extend(fresh_payload(&signer, &m, TOKEN_NS));
+    verify[11] = token_nonce(&m);
+    let file = t.0.join("recoverytoken.conf");
+    let orig = fs::read_to_string(&file).unwrap();
+    let boot = orig.lines().nth(2).unwrap();
+    let sub = if boot == "boot=00000000-0000-0000-0000-000000000000" {
+        "boot=11111111-1111-1111-1111-111111111111"
+    } else {
+        "boot=00000000-0000-0000-0000-000000000000"
+    };
+    fs::write(&file, orig.replace(boot, sub)).unwrap();
+    assert!(cli(&verify, &payload).1.contains("guard_challenge_expired"));
+}

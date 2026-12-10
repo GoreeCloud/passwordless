@@ -50,3 +50,5 @@ Read-only coordinated trust recovery diagnostics: see [RecoveryGuard](docs/RECOV
 See [TrustProof](docs/TRUSTPROOF.md) for independently checkable explicit-Ed25519 revocation additions; general KRL semantics and repair remain outside scope.
 
 See [RecoveryApprove](docs/RECOVERYAPPROVE.md) for signed forward-recovery review evidence; no repair execution.
+
+See [RecoveryToken](docs/RECOVERYTOKEN.md) for durable single-use signed recovery review challenges; no repair execution.

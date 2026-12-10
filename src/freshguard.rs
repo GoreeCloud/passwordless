@@ -40,12 +40,12 @@ impl Error {
         }
     }
 }
-fn hex(s: &str) -> bool {
+pub(crate) fn hex(s: &str) -> bool {
     s.len() == 64
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
-fn number(s: &str) -> Result<u64, Error> {
+pub(crate) fn number(s: &str) -> Result<u64, Error> {
     let n = s.parse::<u64>().map_err(|_| Error::Store)?;
     if n.to_string() != s {
         return Err(Error::Store);
@@ -156,53 +156,71 @@ impl Active {
 fn load(s: &Store) -> Result<Option<Active>, Error> {
     Active::decode(&s.read(NAME)?)
 }
-fn publish(s: &Store, text: &str, replace: bool) -> Result<(), Error> {
-    let stage = format!(".freshguard-stage-{}", local::random_hex()?);
-    let mut f = s.create(&stage)?;
-    f.write_all(text.as_bytes())?;
-    f.sync_all()?;
-    drop(f);
-    if replace {
-        s.replace(&stage, NAME)?;
-    } else {
-        s.link(&stage, NAME)?;
-        s.remove(&stage)?;
-    }
-    s.sync()?;
-    if s.read(NAME)? != text {
-        return Err(Error::Store);
-    }
-    Ok(())
+pub(crate) struct StoreFormat {
+    pub name: &'static str,
+    pub lock: &'static str,
+    pub stage: &'static str,
+    pub marker: &'static [u8],
 }
-fn locked<T>(path: &Path, op: impl FnOnce(&Store, bool) -> Result<T, Error>) -> Result<T, Error> {
-    let s = Store::open(path)?;
-    let mut f = s.create(LOCK).map_err(|e| {
-        if e.kind() == io::ErrorKind::AlreadyExists {
-            Error::Busy
+const FORMAT: StoreFormat = StoreFormat {
+    name: NAME,
+    lock: LOCK,
+    stage: ".freshguard-stage-",
+    marker: b"freshguard-operation-v1\n",
+};
+impl StoreFormat {
+    pub(crate) fn publish(&self, s: &Store, text: &str, replace: bool) -> Result<(), Error> {
+        let stage = format!("{}{}", self.stage, local::random_hex()?);
+        let mut f = s.create(&stage)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+        drop(f);
+        if replace {
+            s.replace(&stage, self.name)?;
         } else {
-            Error::Store
+            s.link(&stage, self.name)?;
+            s.remove(&stage)?;
         }
-    })?;
-    f.write_all(b"freshguard-operation-v1\n")?;
-    f.sync_all()?;
-    s.sync()?;
-    drop(f);
-    let mut exists = false;
-    for e in s.entries()? {
-        let n = e?.file_name();
-        if n == NAME {
-            exists = true;
-        } else if n != LOCK {
+        s.sync()?;
+        if s.read(self.name)? != text {
             return Err(Error::Store);
         }
+        Ok(())
     }
-    let r = op(&s, exists);
-    if matches!(r, Err(Error::Store)) {
-        return r;
+    pub(crate) fn locked<T>(
+        &self,
+        path: &Path,
+        op: impl FnOnce(&Store, bool) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let s = Store::open(path)?;
+        let mut f = s.create(self.lock).map_err(|e| {
+            if e.kind() == io::ErrorKind::AlreadyExists {
+                Error::Busy
+            } else {
+                Error::Store
+            }
+        })?;
+        f.write_all(self.marker)?;
+        f.sync_all()?;
+        s.sync()?;
+        drop(f);
+        let mut exists = false;
+        for e in s.entries()? {
+            let n = e?.file_name();
+            if n == self.name {
+                exists = true;
+            } else if n != self.lock {
+                return Err(Error::Store);
+            }
+        }
+        let r = op(&s, exists);
+        if matches!(r, Err(Error::Store)) {
+            return r;
+        }
+        s.remove(self.lock)?;
+        s.sync()?;
+        r
     }
-    s.remove(LOCK)?;
-    s.sync()?;
-    r
 }
 pub struct Issue<'a> {
     pub ledger: &'a Path,
@@ -216,7 +234,7 @@ pub fn issue(path: &Path, c: &Issue<'_>) -> Result<String, Error> {
     if !hex(c.head) || !hex(c.pin) || !(1..=MAX_TTL).contains(&c.ttl) {
         return Err(Error::Input);
     }
-    locked(path, |s, exists| {
+    FORMAT.locked(path, |s, exists| {
         if exists {
             load(s)?;
         }
@@ -241,7 +259,7 @@ pub fn issue(path: &Path, c: &Issue<'_>) -> Result<String, Error> {
         a.live()?;
         let encoded = a.encode();
         Active::decode(&encoded)?;
-        publish(s, &encoded, exists)?;
+        FORMAT.publish(s, &encoded, exists)?;
         a.live()?;
         Ok(a.message)
     })
@@ -250,7 +268,7 @@ pub fn verify(path: &Path, c: &fresh::Context<'_>, input: &str) -> Result<(), Er
     if !hex(c.head) || !hex(c.nonce) || input.len() > 24576 {
         return Err(Error::Input);
     }
-    locked(path, |s, exists| {
+    FORMAT.locked(path, |s, exists| {
         if !exists {
             return Err(Error::Inactive);
         }
@@ -259,7 +277,7 @@ pub fn verify(path: &Path, c: &fresh::Context<'_>, input: &str) -> Result<(), Er
             return Err(Error::Context);
         }
         // Commit consumption before any signature/context/time verification.
-        publish(s, INACTIVE, true)?;
+        FORMAT.publish(s, INACTIVE, true)?;
         a.live()?;
         fresh::verify_guard(c, &a.pin, input, &a.message).map_err(|_| Error::Rejected)?;
         a.live()

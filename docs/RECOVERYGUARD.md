@@ -27,3 +27,5 @@ This checks structural and digest/version relationships only. It does not prove 
 For separately approved explicit Ed25519 revocation evidence, see [TrustProof](TRUSTPROOF.md); reconciliation alone does not prove additive preservation. Do not clear markers based on either diagnostic.
 
 RecoveryApprove verifies externally signed forward-recovery review evidence for the ledger-ahead state with both markers; see [RECOVERYAPPROVE.md](RECOVERYAPPROVE.md). It does not authorize or execute repair.
+
+RecoveryGuard supports recoverytoken as a seventh store kind. Preserve interruption markers and never restore consumed challenge state.

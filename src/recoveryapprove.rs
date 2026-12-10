@@ -2,7 +2,9 @@
 use crate::{fresh, proof, recovery, trust};
 use std::path::Path;
 pub const NAMESPACE: &str = "goreecloud-passwordless-recoveryapprove-v1";
+pub(crate) const TOKEN_NAMESPACE: &str = "goreecloud-passwordless-recoverytoken-v1";
 const MAX_TTL: u64 = 120;
+#[derive(Clone, Copy)]
 pub struct Context<'a> {
     pub ledger: &'a Path,
     pub authority: &'a Path,
@@ -40,20 +42,48 @@ impl Context<'_> {
         )
         .map_err(|_| fresh::Error::Context)
     }
-    fn message(&self, evidence: &str, issued: u64, expires: u64) -> String {
-        format!("{NAMESPACE}\naction=review_forward_activation\nevidence={evidence}\nnonce={}\nissued={issued}\nexpires={expires}\n",self.nonce)
+    fn message(&self, evidence: &str, issued: u64, expires: u64, namespace: &str) -> String {
+        format!("{namespace}\naction=review_forward_activation\nevidence={evidence}\nnonce={}\nissued={issued}\nexpires={expires}\n",self.nonce)
     }
 }
 pub fn prepare(c: &Context<'_>, key: &str, ttl: u64) -> Result<String, fresh::Error> {
+    prepare_inner(c, key, ttl, NAMESPACE)
+}
+pub(crate) fn prepare_token(c: &Context<'_>, key: &str, ttl: u64) -> Result<String, fresh::Error> {
+    prepare_inner(c, key, ttl, TOKEN_NAMESPACE)
+}
+fn prepare_inner(
+    c: &Context<'_>,
+    key: &str,
+    ttl: u64,
+    namespace: &str,
+) -> Result<String, fresh::Error> {
     if !(1..=MAX_TTL).contains(&ttl) {
         return Err(fresh::Error::Input);
     }
     let evidence = c.evidence(key)?;
     let issued = fresh::now()?;
     let expires = issued.checked_add(ttl).ok_or(fresh::Error::Time)?;
-    Ok(c.message(&evidence, issued, expires))
+    Ok(c.message(&evidence, issued, expires, namespace))
 }
 pub fn verify(c: &Context<'_>, pin: &str, input: &str) -> Result<(), fresh::Error> {
+    verify_inner(c, pin, input, NAMESPACE, None)
+}
+pub(crate) fn verify_token(
+    c: &Context<'_>,
+    pin: &str,
+    input: &str,
+    exact: &str,
+) -> Result<(), fresh::Error> {
+    verify_inner(c, pin, input, TOKEN_NAMESPACE, Some(exact))
+}
+fn verify_inner(
+    c: &Context<'_>,
+    pin: &str,
+    input: &str,
+    namespace: &'static str,
+    exact: Option<&str>,
+) -> Result<(), fresh::Error> {
     use fresh::Error;
     if !hex(pin) || input.len() > 24576 {
         return Err(Error::Input);
@@ -82,10 +112,11 @@ pub fn verify(c: &Context<'_>, pin: &str, input: &str) -> Result<(), fresh::Erro
     fresh::time_window(issued, expires, start)?;
     let e = c.evidence(key)?;
     let supplied = fields.join("\n") + "\n";
-    if supplied != c.message(&e, issued, expires) {
+    if supplied != c.message(&e, issued, expires, namespace) || exact.is_some_and(|m| m != supplied)
+    {
         return Err(Error::Context);
     }
-    proof::verify_message(&approver, &supplied, sig, NAMESPACE).map_err(|_| Error::Signature)?;
+    proof::verify_message(&approver, &supplied, sig, namespace).map_err(|_| Error::Signature)?;
     if c.evidence(key)? != e {
         return Err(Error::Context);
     }
