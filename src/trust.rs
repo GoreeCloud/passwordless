@@ -90,7 +90,7 @@ impl Scratch {
 }
 impl Drop for Scratch {
     fn drop(&mut self) {
-        for n in ["allowed", "signature", "krl"] {
+        for n in ["allowed", "signature", "krl", "revoked.pub"] {
             let _ = fs::remove_file(self.0.join(n));
         }
         let _ = fs::remove_dir(&self.0);
@@ -299,6 +299,121 @@ pub(crate) fn snapshot(path: &Path, p: &str) -> Result<String, Error> {
     let krl = s.read_bytes(KRL, KRL_LIMIT).map_err(store)?;
     validate_krl(&krl, &Scratch::new()?)?;
     snapshot_id(&expected, &key, &krl)
+}
+const SUCCESSOR_MARKER: &str = ".trust-successor-pending";
+fn version(path: &Path) -> Result<u64, Error> {
+    let mut c = command("/usr/bin/ssh-keygen");
+    c.args(["-Q", "-l", "-f"]).arg(path);
+    let report = run(c, b"")?;
+    let v = report
+        .lines()
+        .next()
+        .and_then(|l| l.strip_prefix("# KRL version "))
+        .ok_or(Error::Profile)?;
+    let n = v.parse::<u64>().map_err(|_| Error::Profile)?;
+    if n.to_string() != v {
+        return Err(Error::Profile);
+    }
+    Ok(n)
+}
+pub struct Revision {
+    pub digest: String,
+    pub version: u64,
+}
+pub fn revision(path: &Path, p: &str) -> Result<Revision, Error> {
+    let s = Store::open(path).map_err(store)?;
+    inventory(&s)?;
+    let (expected, key) = load_anchor(&s)?;
+    if expected != p {
+        return Err(Error::Rejected);
+    }
+    let krl = s.read_bytes(KRL, KRL_LIMIT).map_err(store)?;
+    let scratch = Scratch::new()?;
+    let file = validate_krl(&krl, &scratch)?;
+    Ok(Revision {
+        digest: snapshot_id(&expected, &key, &krl)?,
+        version: version(&file)?,
+    })
+}
+pub fn successor(
+    old: &Path,
+    new: &Path,
+    p: &str,
+    expected_digest: &str,
+    revoked: &str,
+) -> Result<Revision, Error> {
+    if !principal(p) || !challenge(expected_digest) {
+        return Err(Error::Input);
+    }
+    // Deliberately accept only one canonical bare Ed25519 public key (not KRL instructions).
+    let revoked = ca_key(revoked)?;
+    let source = Store::open(old).map_err(store)?;
+    inventory(&source)?;
+    let (expected, key) = load_anchor(&source)?;
+    if expected != p {
+        return Err(Error::Rejected);
+    }
+    let prior = source.read_bytes(KRL, KRL_LIMIT).map_err(store)?;
+    if snapshot_id(&expected, &key, &prior)? != expected_digest {
+        return Err(Error::Rejected);
+    }
+    let scratch = Scratch::new()?;
+    let krl = validate_krl(&prior, &scratch)?;
+    let next = version(&krl)?.checked_add(1).ok_or(Error::Profile)?;
+    let input = scratch.write("revoked.pub", revoked.as_bytes())?;
+    let mut c = command("/usr/bin/ssh-keygen");
+    c.args(["-k", "-u", "-z", &next.to_string(), "-f"])
+        .arg(&krl)
+        .arg(input);
+    run(c, b"")?;
+    let mut bytes = Vec::new();
+    fs::File::open(&krl)
+        .map_err(store)?
+        .take((KRL_LIMIT + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(store)?;
+    let validated = Scratch::new()?;
+    let validated_file = validate_krl(&bytes, &validated)?;
+    if version(&validated_file)? != next {
+        return Err(Error::Profile);
+    }
+    let digest = snapshot_id(&expected, &key, &bytes)?;
+    inventory(&source)?;
+    if load_anchor(&source)? != (expected.clone(), key.clone())
+        || source.read_bytes(KRL, KRL_LIMIT).map_err(store)? != prior
+    {
+        return Err(Error::Store);
+    }
+    let dest = Store::open(new).map_err(store)?;
+    if dest.entries().map_err(store)?.next().is_some() {
+        return Err(Error::Store);
+    }
+    // A retained marker makes a partially staged successor unusable by all ordinary readers.
+    let mut marker = dest.create(SUCCESSOR_MARKER).map_err(store)?;
+    marker
+        .write_all(format!("parent={expected_digest}\n").as_bytes())
+        .map_err(store)?;
+    marker.sync_all().map_err(store)?;
+    dest.sync().map_err(store)?;
+    for e in dest.entries().map_err(store)? {
+        if e.map_err(store)?.file_name() != SUCCESSOR_MARKER {
+            return Err(Error::Store);
+        }
+    }
+    publish(&dest, ANCHOR, format!("{expected}\n{key}").as_bytes())?;
+    publish(&dest, KRL, &bytes)?;
+    if load_anchor(&dest)? != (expected, key)
+        || dest.read_bytes(KRL, KRL_LIMIT).map_err(store)? != bytes
+    {
+        return Err(Error::Store);
+    }
+    dest.remove(SUCCESSOR_MARKER).map_err(store)?;
+    dest.sync().map_err(store)?;
+    inventory(&dest)?;
+    Ok(Revision {
+        digest,
+        version: next,
+    })
 }
 fn fingerprint(key: &str) -> Result<String, Error> {
     let mut c = command("/usr/bin/ssh-keygen");
