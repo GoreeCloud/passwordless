@@ -64,3 +64,5 @@ See [AnchorVault](docs/ANCHORVAULT.md) for owner-local archive receipt retention
 See [AnchorCustody](docs/ANCHORCUSTODY.md) for guarded full-tuple comparison and signed successor advancement.
 
 See [publication interruption qualification](docs/PUBLICATION-QUALIFICATION.md) for the shared store SIGKILL test matrix and explicit power-loss limitations.
+
+See [RecoveryToken interruption qualification](docs/RECOVERYTOKEN-QUALIFICATION.md) for real SIGKILL review lifecycle testing.

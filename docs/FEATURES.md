@@ -53,3 +53,5 @@ AnchorVault development subset: signed initialization, fixed archive context/pin
 AnchorCustody development subset: compare independently retained receipt, context, signer pin and revision under existing AnchorVault lock; require independently nominated successor receipt for signed advancement. No live custody backend.
 
 Shared StoreFormat qualification: two test matrices cover 15 actual child-process SIGKILL boundaries across create-only and replacement publication. Marker-preserving refusal and post-unlink complete record observation tested; no host power-loss or disk fault qualification.
+
+RecoveryToken verification lifecycle qualification: 26 actual SIGKILL cases across pending consumption, verification, outcome publication and unlock; replay refused at all tested boundaries.
