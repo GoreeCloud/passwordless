@@ -45,3 +45,5 @@ RecoveryToken development subset: stored exact signed-review challenge, random n
 RecoveryJournal development subset: 64-entry outcome history co-published with RecoveryToken state; pending consumption blocks further attempts, redacted status and receipt coverage, explicit reviewer revocation and CA-key rejection at verification. No execution or signed audit history.
 
 RecoverySeal development subset: exact completed-journal receipt, external Ed25519 signature, independently expected archive context and signer pin, repeated read-only checks; no outcome provenance, freshness or repair authorization.
+
+RecoveryAnchor development subset: signed exact prior/next receipts, preserved completed history and independent expected context/pin; next receipt returned for external retention. No automatic anchor advancement, fork prevention, repair or freshness.

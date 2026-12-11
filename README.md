@@ -56,3 +56,5 @@ See [RecoveryToken](docs/RECOVERYTOKEN.md) for durable single-use signed recover
 See [RecoveryJournal](docs/RECOVERYJOURNAL.md) for bounded durable review outcome history and reviewer revocation checks.
 
 See [RecoverySeal](docs/RECOVERYSEAL.md) for detached signed checkpoints of completed recovery journals.
+
+See [RecoveryAnchor](docs/RECOVERYANCHOR.md) for signed forward links between completed journal receipts.
