@@ -61,3 +61,5 @@ Coordinated revocation qualification: 20 SIGKILL cases through successor snapsho
 ForwardPlan development subset: independently expected prior/next heads and old/new digests, exact additive proof, RecoveryApprove evidence binding, proposed raw authority SHA-256 and unchanged published ledger/snapshot receipts. No execution or repair authorization.
 
 ForwardCheck development subset: compare exact retained target authority hash, ledger/snapshot receipts and expected heads/digests; revalidate additive proof and distinguish matched blocked state from unobstructed match. No execution provenance or authorization.
+
+CLI discovery: help, human capabilities and JSON capabilities share one static inventory of 70 implemented command forms. Human output now lists one complete syntax per line rather than compressed families; JSON capabilities fields and order are unchanged. Invalid command/argument combinations in JSON mode return a redacted schema-1 `invalid_command_or_arguments` response and exit 2. Invalid UTF-8 before mode selection remains a redacted stderr error. No changes to command dispatch, trust behavior or authorization.

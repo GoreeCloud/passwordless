@@ -77,3 +77,64 @@ fn invalid_utf8_argument_is_redacted() {
         "Invalid argument encoding. See --help.\n"
     );
 }
+
+#[test]
+fn command_discovery_inventory_consistent() {
+    let (ok, help, err) = call(&["--help"], "");
+    assert!(ok && err.is_empty());
+    let (ok, human, err) = call(&["capabilities"], "");
+    assert!(ok && err.is_empty());
+    let (ok, json, err) = call(&["--json", "capabilities"], "");
+    assert!(ok && err.is_empty());
+    let list = json.strip_prefix(r#"{"schema":1,"implemented":["#).unwrap()
+        .strip_suffix(concat!(r#"],"credential_issuance":false,"fixture_certificate_issuance":true,"host_mutation":false}"#, "\n")).unwrap();
+    let commands: Vec<_> = list
+        .split(',')
+        .map(|s| s.strip_prefix('"').unwrap().strip_suffix('"').unwrap())
+        .collect();
+    assert_eq!(commands.len(), 70);
+    assert_eq!(
+        commands
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
+        commands.len()
+    );
+    assert!(commands.iter().all(|c| c
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'-' | b'_'))));
+    assert_eq!(human.lines().collect::<Vec<_>>(), commands);
+    let help_commands = help
+        .split_once("Commands:\n")
+        .unwrap()
+        .1
+        .split_once("\n\n")
+        .unwrap()
+        .0;
+    assert_eq!(
+        help_commands
+            .lines()
+            .map(|s| s.strip_prefix("  ").unwrap())
+            .collect::<Vec<_>>(),
+        commands
+    );
+    assert!(!commands.iter().any(|c| c.contains("--apply")));
+}
+#[test]
+fn json_invalid_command_is_structured_and_redacted() {
+    for args in [
+        &["--json", "unknown-private-input"][..],
+        &["--json", "recover", "forward-check", "private-path"][..],
+        &["--json"][..],
+    ] {
+        let (ok, output, error) = call(args, "");
+        assert!(!ok && error.is_empty());
+        assert_eq!(
+            output,
+            concat!(
+                r#"{"schema":1,"status":"invalid_command_or_arguments","authorized":false}"#,
+                "\n"
+            )
+        );
+    }
+}
