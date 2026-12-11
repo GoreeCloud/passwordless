@@ -92,7 +92,10 @@ fn command_discovery_inventory_consistent() {
         .split(',')
         .map(|s| s.strip_prefix('"').unwrap().strip_suffix('"').unwrap())
         .collect();
-    assert_eq!(commands.len(), 70);
+    assert_eq!(commands.len(), 71);
+    assert!(
+        commands.contains(&"ledger continuity DIR AUTH SNAP AUTHORITY_ID PRIOR_HEAD CURRENT_HEAD")
+    );
     assert_eq!(
         commands
             .iter()

@@ -1019,6 +1019,102 @@ fn ledger_observed_revision_and_external_head() {
     );
 }
 #[test]
+fn trust_continuity_retained_checkpoints_and_active_authority() {
+    let (old, keys, _ca, user) = empty_setup();
+    let auth = Temp::new();
+    let ledger = Temp::new();
+    let next = Temp::new();
+    let last = Temp::new();
+    let other = keys.key("continuity-other");
+    let (id, digest, version) = auth_init(&auth, &old);
+    let first = ledger_init(&ledger, &auth, &old);
+    assert_eq!(auth_revoke(&auth, &old, &next, &digest, &other).0, 0);
+    assert_eq!(
+        cli(
+            &[
+                "ledger",
+                "append",
+                ledger.path(),
+                auth.path(),
+                next.path(),
+                &first
+            ],
+            b""
+        )
+        .0,
+        0
+    );
+    let (second, _, _) = ledger_head(&ledger);
+    let check = |snap: &Temp, authority: &str, prior: &str, current: &str| {
+        cli(
+            &[
+                "--json",
+                "ledger",
+                "continuity",
+                ledger.path(),
+                auth.path(),
+                snap.path(),
+                authority,
+                prior,
+                current,
+            ],
+            b"",
+        )
+    };
+    let file = ledger.0.join("trust-ledger.conf");
+    let before = fs::read(&file).unwrap();
+    let (code, output) = check(&next, &id, &first, &second);
+    assert_eq!(code, 0, "{output}");
+    assert!(output.contains(r#""status":"trust_continuity_matched""#));
+    assert!(output.contains(r#""observed_advances":1"#));
+    assert!(output.contains(r#""authorized":false"#));
+    assert!(output.contains(r#""freshness_verified":false"#));
+    assert!(!output.contains(&id));
+    assert!(!output.contains(&first));
+    assert!(!output.contains(&second));
+    assert_eq!(check(&old, &id, &first, &second).0, 2);
+    assert_eq!(check(&next, &"f".repeat(64), &first, &second).0, 2);
+    assert_eq!(check(&next, &id, &"f".repeat(64), &second).0, 2);
+    assert_eq!(check(&next, &id, &first, &first).0, 2);
+    assert_eq!(check(&next, &id, &second, &first).0, 2);
+    assert_eq!(check(&next, &id, "bad", &second).0, 2);
+    assert_eq!(fs::read(&file).unwrap(), before);
+    assert!(!ledger.0.join(".ledger-lock").exists());
+    // A valid old ledger no longer matches an advanced active authority.
+    assert_eq!(
+        auth_revoke(&auth, &next, &last, &revision(&next).0, &user).0,
+        0
+    );
+    assert_eq!(check(&next, &id, &first, &second).0, 2);
+    assert_eq!(
+        cli(
+            &[
+                "ledger",
+                "append",
+                ledger.path(),
+                auth.path(),
+                last.path(),
+                &second
+            ],
+            b""
+        )
+        .0,
+        0
+    );
+    let (third, current_version, _) = ledger_head(&ledger);
+    assert_eq!(current_version, version + 2);
+    let (code, output) = check(&last, &id, &first, &third);
+    assert_eq!(code, 0, "{output}");
+    assert!(output.contains(r#""observed_advances":2"#));
+    assert_eq!(check(&last, &id, &second, &third).0, 0);
+    assert_eq!(check(&last, &id, &first, &second).0, 2);
+    // Simulate truncation using only a disposable fixture, never live trust.
+    fs::write(&file, &before).unwrap();
+    assert_eq!(check(&last, &id, &first, &third).0, 2);
+    assert_eq!(fs::read(&file).unwrap(), before);
+}
+
+#[test]
 fn ledger_tamper_and_truncation() {
     let (old, k, _ca, _user) = empty_setup();
     let auth = Temp::new();
