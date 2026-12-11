@@ -3853,3 +3853,137 @@ fn forward_plan_exact_target_and_obstruction_refusal() {
     assert_eq!(cli(&args, &key).0, 2);
     assert_eq!(fs::read_to_string(&auth).unwrap(), original);
 }
+
+#[test]
+fn forward_check_matches_retained_plan_and_distinguishes_obstruction() {
+    let (old, k, a, l, new, user, _signer, h, od, nd) = approve_fixture();
+    let key = fs::read(user.with_extension("pub")).unwrap();
+    let ledger = l.0.join("trust-ledger.conf");
+    let auth = a.0.join("authority.conf");
+    let am = a.0.join(".authority-lock");
+    let lm = l.0.join(".ledger-lock");
+    let original = fs::read_to_string(&auth).unwrap();
+    let ledger_bytes = fs::read_to_string(&ledger).unwrap();
+    let next = ledger_bytes
+        .lines()
+        .last()
+        .unwrap()
+        .split(' ')
+        .last()
+        .unwrap();
+    let (_, version) = revision(&new);
+    let (code, plan) = cli(
+        &[
+            "recover",
+            "forward-plan",
+            l.path(),
+            a.path(),
+            old.path(),
+            new.path(),
+            &h,
+            next,
+            &od,
+            &nd,
+        ],
+        &key,
+    );
+    assert_eq!(code, 0, "{plan}");
+    let field = |name: &str| {
+        plan.lines()
+            .find_map(|line| line.strip_prefix(&format!("{name}=")))
+            .unwrap()
+    };
+    let args = [
+        "--json",
+        "recover",
+        "forward-check",
+        l.path(),
+        a.path(),
+        old.path(),
+        new.path(),
+        &h,
+        next,
+        &od,
+        &nd,
+        field("target_authority_sha256"),
+        field("ledger_receipt"),
+        field("old_receipt"),
+        field("new_receipt"),
+    ];
+    let (code, o) = cli(&args, &key);
+    assert_eq!(code, 2);
+    assert!(!o.contains("forward_postconditions_matched"));
+    // Model the exact proposed outcome in disposable fixtures, never a live repair.
+    let target = original
+        .lines()
+        .map(|line| {
+            if line.starts_with("digest=") {
+                format!("digest={nd}")
+            } else if line.starts_with("version=") {
+                format!("version={version}")
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    fs::write(&auth, &target).unwrap();
+    let (code, o) = cli(&args, &key);
+    assert_eq!(code, 2);
+    assert!(o.contains("forward_postconditions_matched") && o.contains("\"unobstructed\":false"));
+    assert!(o.contains("\"authority_marker\":true") && o.contains("\"ledger_marker\":true"));
+    assert_eq!(fs::read(&am).unwrap(), b"fixture interrupted");
+    assert_eq!(fs::read(&lm).unwrap(), b"fixture interrupted");
+    fs::remove_file(&am).unwrap();
+    let (code, o) = cli(&args, &key);
+    assert_eq!(code, 2);
+    assert!(
+        o.contains("forward_postconditions_matched")
+            && o.contains("\"authority_marker\":false")
+            && o.contains("\"ledger_marker\":true")
+    );
+    fs::remove_file(&lm).unwrap();
+    let (code, o) = cli(&args, &key);
+    assert_eq!(code, 0, "{o}");
+    for expected in [
+        "\"unobstructed\":true",
+        "\"published_receipts_matched\":true",
+        "\"target_authority_matched\":true",
+        "\"execution_provenance_verified\":false",
+        "\"authorized\":false",
+    ] {
+        assert!(o.contains(expected));
+    }
+    let wrong = "f".repeat(64);
+    for index in 7..15 {
+        let mut bad = args;
+        bad[index] = &wrong;
+        let (c, o) = cli(&bad, &key);
+        assert_eq!(c, 2, "{index}");
+        assert!(!o.contains("forward_postconditions_matched"));
+    }
+    let wrong_key = fs::read(k.key("postcondition-wrong-key").with_extension("pub")).unwrap();
+    assert_eq!(cli(&args, &wrong_key).0, 2);
+    fs::write(&am, b"fixture interrupted").unwrap();
+    fs::set_permissions(&am, fs::Permissions::from_mode(0o600)).unwrap();
+    let (code, o) = cli(&args, &key);
+    assert_eq!(code, 2);
+    assert!(!o.contains("forward_postconditions_matched"));
+    fs::remove_file(&am).unwrap();
+    let stage = l.0.join(format!(".ledger-stage-{}", "a".repeat(64)));
+    fs::write(&stage, b"staging").unwrap();
+    fs::set_permissions(&stage, fs::Permissions::from_mode(0o600)).unwrap();
+    let (code, o) = cli(&args, &key);
+    assert_eq!(code, 2);
+    assert!(!o.contains("forward_postconditions_matched"));
+    assert!(stage.exists());
+    fs::remove_file(stage).unwrap();
+    fs::write(&auth, &original).unwrap();
+    assert_eq!(cli(&args, &key).0, 2);
+    fs::write(&auth, &target).unwrap();
+    assert_eq!(cli(&args, &key).0, 0);
+    assert_eq!(fs::read_to_string(&auth).unwrap(), target);
+    assert_eq!(fs::read_to_string(&ledger).unwrap(), ledger_bytes);
+    assert!(!am.exists() && !lm.exists());
+}

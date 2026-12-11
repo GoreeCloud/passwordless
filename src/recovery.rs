@@ -471,7 +471,16 @@ pub fn reconcile(
     new_path: &Path,
     head: &str,
 ) -> io::Result<Reconciliation> {
-    reconcile_inner(ledger_path, authority_path, old_path, new_path, head, None).map(|(r, _)| r)
+    reconcile_inner(
+        ledger_path,
+        authority_path,
+        old_path,
+        new_path,
+        head,
+        None,
+        None,
+    )
+    .map(|(r, _)| r)
 }
 /// A read-only proposal for the exact supported forward-activation state.
 pub struct ForwardContext<'a> {
@@ -511,12 +520,60 @@ pub fn forward_plan(c: &ForwardContext<'_>, key: &str) -> io::Result<ForwardPlan
             reviewer: None,
             plan: true,
         }),
+        None,
     )?;
     let plan = plan.ok_or_else(refused)?;
     if plan.next_head != c.next_head {
         return Err(refused());
     }
     Ok(plan)
+}
+/// Exact postconditions retained independently from the earlier proposal.
+pub struct ForwardExpected<'a> {
+    pub target_authority_sha256: &'a str,
+    pub ledger_receipt: &'a str,
+    pub old_receipt: &'a str,
+    pub new_receipt: &'a str,
+}
+struct Postcondition<'a> {
+    context: &'a ForwardContext<'a>,
+    expected: &'a ForwardExpected<'a>,
+    key: &'a str,
+}
+pub fn forward_check(
+    c: &ForwardContext<'_>,
+    expected: &ForwardExpected<'_>,
+    key: &str,
+) -> io::Result<Reconciliation> {
+    if ![
+        c.prior_head,
+        c.next_head,
+        c.old_digest,
+        c.new_digest,
+        expected.target_authority_sha256,
+        expected.ledger_receipt,
+        expected.old_receipt,
+        expected.new_receipt,
+    ]
+    .iter()
+    .all(|v| hex(v))
+    {
+        return Err(refused());
+    }
+    let (r, _) = reconcile_inner(
+        c.ledger,
+        c.authority,
+        c.old,
+        c.new,
+        c.prior_head,
+        None,
+        Some(&Postcondition {
+            context: c,
+            expected,
+            key,
+        }),
+    )?;
+    Ok(r)
 }
 pub(crate) struct ApprovalEvidence<'a> {
     pub old_digest: &'a str,
@@ -540,6 +597,7 @@ pub(crate) fn approval_evidence(
         new_path,
         head,
         Some(evidence),
+        None,
     )?
     .1
     .map(|p| p.evidence)
@@ -552,6 +610,7 @@ fn reconcile_inner(
     new_path: &Path,
     head: &str,
     evidence: Option<&ApprovalEvidence<'_>>,
+    post: Option<&Postcondition<'_>>,
 ) -> io::Result<(Reconciliation, Option<ForwardPlan>)> {
     if !hex(head) {
         return Err(refused());
@@ -616,6 +675,36 @@ fn reconcile_inner(
         (false, true, false, true, true) => "successor_aligned",
         _ => "context_mismatch",
     };
+    if let Some(p) = post {
+        let c = p.context;
+        let e = p.expected;
+        let next = candidate.as_ref().ok_or_else(refused)?;
+        // Authority-only marker is not a supported publication order.
+        if status != "successor_aligned"
+            || !prior_head_matched
+            || (a.markers() != 0 && l.markers() == 0)
+            || last.hash != c.next_head
+            || prior.digest != c.old_digest
+            || next.digest != c.new_digest
+            || l.hash != e.ledger_receipt
+            || old.hash != e.old_receipt
+            || new.hash != e.new_receipt
+            || hash_frame(auth.encode().as_bytes())? != e.target_authority_sha256
+        {
+            return Err(refused());
+        }
+        let key = trust::ca_key(p.key).map_err(|_| refused())?;
+        trust::prove_store(
+            &old.store,
+            &new.store,
+            &auth.principal,
+            c.old_digest,
+            c.new_digest,
+            &key,
+            None,
+        )
+        .map_err(|_| refused())?;
+    }
     let binding = if let Some(e) = evidence {
         if status != "ledger_ahead" || a.markers() != 1 || l.markers() != 1 || !prior_head_matched {
             return Err(refused());

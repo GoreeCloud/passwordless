@@ -70,3 +70,5 @@ See [RecoveryToken interruption qualification](docs/RECOVERYTOKEN-QUALIFICATION.
 See [coordinated revocation interruption qualification](docs/COORDINATED-QUALIFICATION.md) for 20 actual subprocess termination cases.
 
 See [ForwardPlan](docs/FORWARD-PLAN.md) for read-only, exact target-record recovery proposals.
+
+See [ForwardCheck](docs/FORWARD-CHECK.md) for read-only comparison with independently retained proposed postconditions.
