@@ -39,6 +39,7 @@ impl Context<'_> {
                 new_digest: self.new_digest,
                 key,
                 reviewer,
+                plan: false,
             },
         )
         .map_err(|_| fresh::Error::Context)

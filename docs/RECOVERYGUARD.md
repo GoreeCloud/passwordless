@@ -35,3 +35,5 @@ AnchorVault is the eighth recovery store kind; inspection and receipts check loc
 The shared publication primitive now has [process interruption qualification](PUBLICATION-QUALIFICATION.md) for 15 SIGKILL boundaries using synthetic AnchorVault records. This does not qualify physical storage durability, multi-store atomicity or recovery authorization.
 
 See [coordinated revocation qualification](COORDINATED-QUALIFICATION.md) for real process interruption observations, including stage obstruction and ledger-ahead review preparation. No automatic repair.
+
+[ForwardPlan](FORWARD-PLAN.md) provides the exact proposed authority-record hash and unchanged published-content receipts for the supported ledger-ahead condition, without modifying any store.

@@ -473,11 +473,57 @@ pub fn reconcile(
 ) -> io::Result<Reconciliation> {
     reconcile_inner(ledger_path, authority_path, old_path, new_path, head, None).map(|(r, _)| r)
 }
+/// A read-only proposal for the exact supported forward-activation state.
+pub struct ForwardContext<'a> {
+    pub ledger: &'a Path,
+    pub authority: &'a Path,
+    pub old: &'a Path,
+    pub new: &'a Path,
+    pub prior_head: &'a str,
+    pub next_head: &'a str,
+    pub old_digest: &'a str,
+    pub new_digest: &'a str,
+}
+pub struct ForwardPlan {
+    pub evidence: String,
+    pub next_head: String,
+    pub target_version: u64,
+    pub current_authority_sha256: String,
+    pub target_authority_sha256: String,
+    pub ledger_receipt: String,
+    pub old_receipt: String,
+    pub new_receipt: String,
+}
+pub fn forward_plan(c: &ForwardContext<'_>, key: &str) -> io::Result<ForwardPlan> {
+    if !hex(c.next_head) {
+        return Err(refused());
+    }
+    let (_, plan) = reconcile_inner(
+        c.ledger,
+        c.authority,
+        c.old,
+        c.new,
+        c.prior_head,
+        Some(&ApprovalEvidence {
+            old_digest: c.old_digest,
+            new_digest: c.new_digest,
+            key,
+            reviewer: None,
+            plan: true,
+        }),
+    )?;
+    let plan = plan.ok_or_else(refused)?;
+    if plan.next_head != c.next_head {
+        return Err(refused());
+    }
+    Ok(plan)
+}
 pub(crate) struct ApprovalEvidence<'a> {
     pub old_digest: &'a str,
     pub new_digest: &'a str,
     pub key: &'a str,
     pub reviewer: Option<&'a str>,
+    pub plan: bool,
 }
 pub(crate) fn approval_evidence(
     ledger_path: &Path,
@@ -496,6 +542,7 @@ pub(crate) fn approval_evidence(
         Some(evidence),
     )?
     .1
+    .map(|p| p.evidence)
     .ok_or_else(refused)
 }
 fn reconcile_inner(
@@ -505,7 +552,7 @@ fn reconcile_inner(
     new_path: &Path,
     head: &str,
     evidence: Option<&ApprovalEvidence<'_>>,
-) -> io::Result<(Reconciliation, Option<String>)> {
+) -> io::Result<(Reconciliation, Option<ForwardPlan>)> {
     if !hex(head) {
         return Err(refused());
     }
@@ -599,15 +646,31 @@ fn reconcile_inner(
                 }
             }
         }
-        let result = trust::run(trust::command("/usr/bin/sha256sum"), frame.as_bytes())
-            .map_err(|_| refused())?;
-        Some(
-            result
-                .strip_suffix("  -\n")
-                .filter(|v| hex(v))
-                .ok_or_else(refused)?
-                .to_owned(),
-        )
+        let evidence = hash_frame(frame.as_bytes())?;
+        let target = authority::State {
+            id: auth.id.clone(),
+            principal: auth.principal.clone(),
+            digest: next.digest.clone(),
+            version: next.version,
+        };
+        Some(ForwardPlan {
+            evidence,
+            next_head: last.hash.clone(),
+            target_version: next.version,
+            current_authority_sha256: if e.plan {
+                hash_frame(auth.encode().as_bytes())?
+            } else {
+                String::new()
+            },
+            target_authority_sha256: if e.plan {
+                hash_frame(target.encode().as_bytes())?
+            } else {
+                String::new()
+            },
+            ledger_receipt: l.hash.clone(),
+            old_receipt: old.hash.clone(),
+            new_receipt: new.hash.clone(),
+        })
     } else {
         None
     };
