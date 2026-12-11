@@ -59,3 +59,5 @@ RecoveryToken verification lifecycle qualification: 26 actual SIGKILL cases acro
 Coordinated revocation qualification: 20 SIGKILL cases through successor snapshot, ledger and authority publication and unlock. Verified recovery diagnoses, exact additive successor, preserved markers and stale retry refusal. No power-loss or repair qualification.
 
 ForwardPlan development subset: independently expected prior/next heads and old/new digests, exact additive proof, RecoveryApprove evidence binding, proposed raw authority SHA-256 and unchanged published ledger/snapshot receipts. No execution or repair authorization.
+
+ForwardCheck development subset: compare exact retained target authority hash, ledger/snapshot receipts and expected heads/digests; revalidate additive proof and distinguish matched blocked state from unobstructed match. No execution provenance or authorization.
