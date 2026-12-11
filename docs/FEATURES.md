@@ -47,3 +47,5 @@ RecoveryJournal development subset: 64-entry outcome history co-published with R
 RecoverySeal development subset: exact completed-journal receipt, external Ed25519 signature, independently expected archive context and signer pin, repeated read-only checks; no outcome provenance, freshness or repair authorization.
 
 RecoveryAnchor development subset: signed exact prior/next receipts, preserved completed history and independent expected context/pin; next receipt returned for external retention. No automatic anchor advancement, fork prevention, repair or freshness.
+
+AnchorVault development subset: signed initialization, fixed archive context/pin, serialized expected-receipt advancement, independent receipt comparison and eighth RecoveryGuard store kind. No external custody or repair authority.

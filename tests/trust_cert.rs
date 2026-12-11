@@ -3336,3 +3336,203 @@ fn recoveryanchor_refuses_unsafe_and_wrong_prior() {
         new
     );
 }
+
+#[test]
+fn anchorvault_signed_init_advance_and_conflicts() {
+    let (old, _k, a, l, new, user, signer, h, od, nd) = approve_fixture();
+    let current = Temp::new();
+    let prior = Temp::new();
+    let vault = Temp::new();
+    let key = fs::read(user.with_extension("pub")).unwrap();
+    let pin = fresh_pin(&signer);
+    let context = "a".repeat(64);
+    let issue = [
+        "recover",
+        "token-issue",
+        current.path(),
+        l.path(),
+        a.path(),
+        old.path(),
+        new.path(),
+        &h,
+        &od,
+        &nd,
+        &pin,
+        "120",
+    ];
+    let finish = || {
+        let (c, m) = cli(&issue, &key);
+        assert_eq!(c, 0, "{m}");
+        assert_eq!(
+            cli(
+                &[
+                    "recover",
+                    "token-verify",
+                    current.path(),
+                    l.path(),
+                    a.path(),
+                    old.path(),
+                    new.path(),
+                    &h,
+                    &od,
+                    &nd,
+                    token_nonce(&m)
+                ],
+                b"invalid"
+            )
+            .0,
+            2
+        );
+    };
+    finish();
+    fs::copy(
+        current.0.join("recoverytoken.conf"),
+        prior.0.join("recoverytoken.conf"),
+    )
+    .unwrap();
+    let (c, r) = cli(&["recover", "receipt", "recoverytoken", prior.path()], b"");
+    assert_eq!(c, 0);
+    let r = r.trim();
+    let (c, m) = cli(&["recover", "seal-prepare", prior.path(), &context], b"");
+    assert_eq!(c, 0);
+    let seal = fresh_payload(&signer, &m, SEAL_NS);
+    let init = [
+        "recover",
+        "anchor-init",
+        vault.path(),
+        prior.path(),
+        &context,
+        &pin,
+        r,
+    ];
+    let mut wrong = init;
+    wrong[6] = &context;
+    assert_eq!(cli(&wrong, &seal).0, 2);
+    assert_eq!(cli(&init, &seal).0, 0);
+    assert_eq!(cli(&init, &seal).0, 2);
+    assert_eq!(
+        cli(
+            &["recover", "anchor-check", vault.path(), prior.path(), r],
+            b""
+        )
+        .0,
+        0
+    );
+    let (c, o) = cli(&["--json", "recover", "anchor-status", vault.path()], b"");
+    assert_eq!(c, 0);
+    assert!(o.contains("\"revision\":0"));
+    finish();
+    let (c, m) = cli(
+        &[
+            "recover",
+            "anchor-prepare",
+            prior.path(),
+            current.path(),
+            r,
+            &context,
+        ],
+        b"",
+    );
+    assert_eq!(c, 0, "{m}");
+    let payload = fresh_payload(&signer, &m, ANCHOR_NS);
+    let advance = [
+        "recover",
+        "anchor-advance",
+        vault.path(),
+        prior.path(),
+        current.path(),
+        r,
+    ];
+    assert_eq!(cli(&advance, &seal).0, 2);
+    let run = || cli(&advance, &payload);
+    let (x, y) = std::thread::scope(|s| {
+        let x = s.spawn(run);
+        let y = s.spawn(run);
+        (x.join().unwrap(), y.join().unwrap())
+    });
+    assert!(matches!((x.0, y.0), (0, 2) | (2, 0)));
+    let (c, next) = cli(
+        &["recover", "receipt", "recoverytoken", current.path()],
+        b"",
+    );
+    assert_eq!(c, 0);
+    assert_eq!(
+        cli(
+            &[
+                "recover",
+                "anchor-check",
+                vault.path(),
+                current.path(),
+                next.trim()
+            ],
+            b""
+        )
+        .0,
+        0
+    );
+    assert_eq!(
+        cli(
+            &["recover", "anchor-check", vault.path(), prior.path(), r],
+            b""
+        )
+        .0,
+        2
+    );
+    assert_eq!(cli(&advance, &payload).0, 2);
+    let (c, o) = cli(&["--json", "recover", "anchor-status", vault.path()], b"");
+    assert_eq!(c, 0);
+    assert!(
+        o.contains("\"revision\":1")
+            && o.contains(next.trim())
+            && o.contains("\"authorized\":false")
+    );
+    assert_eq!(
+        cli(&["recover", "receipt", "anchorvault", vault.path()], b"").0,
+        0
+    );
+    let marker = vault.0.join(".anchorvault-lock");
+    fs::write(&marker, b"interrupted").unwrap();
+    fs::set_permissions(&marker, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(cli(&["recover", "anchor-status", vault.path()], b"").0, 2);
+    assert_eq!(
+        cli(&["recover", "receipt", "anchorvault", vault.path()], b"").0,
+        2
+    );
+    assert!(marker.exists());
+}
+#[test]
+fn anchorvault_corruption_and_independent_receipt() {
+    let v = Temp::new();
+    let j = Temp::new();
+    let p = v.0.join("anchorvault.conf");
+    let r = "a".repeat(64);
+    let text = format!(
+        "schema=1\ncontext={}\npin={}\nreceipt={r}\nrevision=0\n",
+        "b".repeat(64),
+        "c".repeat(64)
+    );
+    fs::write(&p, &text).unwrap();
+    fs::set_permissions(&p, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(cli(&["recover", "anchor-status", v.path()], b"").0, 0);
+    assert_eq!(
+        cli(
+            &[
+                "recover",
+                "anchor-check",
+                v.path(),
+                j.path(),
+                &"d".repeat(64)
+            ],
+            b""
+        )
+        .0,
+        2
+    );
+    assert_eq!(
+        cli(&["recover", "anchor-check", v.path(), v.path(), &r], b"").0,
+        2
+    );
+    fs::write(&p, text.replace("revision=0", "revision=00")).unwrap();
+    assert_eq!(cli(&["recover", "anchor-status", v.path()], b"").0, 2);
+    assert!(v.0.join(".anchorvault-lock").exists());
+}

@@ -29,3 +29,5 @@ For separately approved explicit Ed25519 revocation evidence, see [TrustProof](T
 RecoveryApprove verifies externally signed forward-recovery review evidence for the ledger-ahead state with both markers; see [RECOVERYAPPROVE.md](RECOVERYAPPROVE.md). It does not authorize or execute repair.
 
 RecoveryGuard supports recoverytoken as a seventh store kind. Preserve interruption markers and never restore consumed challenge state.
+
+AnchorVault is the eighth recovery store kind; inspection and receipts check local record structure and exact bytes, not external authenticity or rollback resistance.
