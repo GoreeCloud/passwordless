@@ -413,7 +413,12 @@ pub(crate) fn recovery_tail(s: &Store) -> Result<(String, Entry, Option<Entry>),
 #[cfg(test)]
 mod coordinated_tests {
     use super::*;
-    use std::{fs, os::unix::fs::DirBuilderExt, path::PathBuf, process::Command};
+    use std::{
+        fs,
+        os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+        path::PathBuf,
+        process::Command,
+    };
     struct Temp(PathBuf);
     impl Temp {
         fn new() -> Self {
@@ -530,6 +535,44 @@ mod coordinated_tests {
         };
         let target = std::env::var("GC_PW_TEST_COORDINATED_PHASE").unwrap();
         let _ = revoke_observed(&root.join("ledger"), &c, |b| {
+            // Capture proposal before authority publication, using the actual
+            // ledger-ahead state. Retain outside all four test stores.
+            if b == RevokeBoundary::LedgerPublication(Boundary::Renamed) {
+                let path = root.join("ledger");
+                let summary = load(&Store::open(&path).unwrap())
+                    .unwrap()
+                    .summary()
+                    .unwrap();
+                let successor = trust::revision(c.new, "fixture").unwrap();
+                let context = crate::recovery::ForwardContext {
+                    ledger: &path,
+                    authority: c.authority,
+                    old: c.old,
+                    new: c.new,
+                    prior_head: c.head,
+                    next_head: &summary.head,
+                    old_digest: c.digest,
+                    new_digest: &successor.digest,
+                };
+                let plan = crate::recovery::forward_plan(&context, c.key).unwrap();
+                let bytes = format!(
+                    "{}\n{}\n{}\n{}\n{}\n{}\n",
+                    summary.head,
+                    successor.digest,
+                    plan.target_authority_sha256,
+                    plan.ledger_receipt,
+                    plan.old_receipt,
+                    plan.new_receipt
+                );
+                let mut file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(root.join("retained-plan"))
+                    .unwrap();
+                file.write_all(bytes.as_bytes()).unwrap();
+                file.sync_all().unwrap();
+            }
             if format!("{b:?}") == target {
                 println!("COORDINATED_BOUNDARY {b:?}");
                 std::io::stdout().flush().unwrap();
@@ -619,6 +662,54 @@ mod coordinated_tests {
                 .spawn()
                 .unwrap();
             kill_child_at(child, format!("COORDINATED_BOUNDARY {phase:?}"));
+            let retained = t.0.join("retained-plan");
+            assert_eq!(retained.exists(), i >= 9, "{phase:?}");
+            if i >= 9 {
+                let bytes = fs::read_to_string(&retained).unwrap();
+                let fields: Vec<_> = bytes.lines().collect();
+                assert_eq!(fields.len(), 6);
+                assert!(fields.iter().all(|v| hex(v)));
+                let context = recovery::ForwardContext {
+                    ledger: &ledger,
+                    authority: &auth,
+                    old: &old,
+                    new: &next,
+                    prior_head: &head,
+                    next_head: fields[0],
+                    old_digest: &prior.digest,
+                    new_digest: fields[1],
+                };
+                let expected = recovery::ForwardExpected {
+                    target_authority_sha256: fields[2],
+                    ledger_receipt: fields[3],
+                    old_receipt: fields[4],
+                    new_receipt: fields[5],
+                };
+                let before = [
+                    fs::read(ledger.join(NAME)).unwrap(),
+                    fs::read(auth.join("authority.conf")).unwrap(),
+                    fs::read(next.join("revocations.krl")).unwrap(),
+                ];
+                let result = recovery::forward_check(&context, &expected, &key);
+                if i < 13 {
+                    assert!(result.is_err(), "{phase:?}");
+                } else {
+                    let r = result.unwrap();
+                    assert_eq!(r.status, "successor_aligned");
+                    assert_eq!(r.unobstructed(), i >= 18);
+                    assert_eq!(r.authority_marker, i < 16);
+                    assert_eq!(r.ledger_marker, i < 18);
+                }
+                assert_eq!(
+                    before,
+                    [
+                        fs::read(ledger.join(NAME)).unwrap(),
+                        fs::read(auth.join("authority.conf")).unwrap(),
+                        fs::read(next.join("revocations.krl")).unwrap()
+                    ]
+                );
+                assert_eq!(fs::read_to_string(retained).unwrap(), bytes);
+            }
             let l = load(&Store::open(&ledger).unwrap()).unwrap();
             let a = authority::load(&Store::open(&auth).unwrap()).unwrap();
             let summary = l.summary().unwrap();
