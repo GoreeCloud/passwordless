@@ -3536,3 +3536,198 @@ fn anchorvault_corruption_and_independent_receipt() {
     assert_eq!(cli(&["recover", "anchor-status", v.path()], b"").0, 2);
     assert!(v.0.join(".anchorvault-lock").exists());
 }
+
+#[test]
+fn anchorcustody_checks_all_expected_metadata_and_successor() {
+    let (old, k, a, l, new, user, signer, h, od, nd) = approve_fixture();
+    let current = Temp::new();
+    let prior = Temp::new();
+    let vault = Temp::new();
+    let key = fs::read(user.with_extension("pub")).unwrap();
+    let pin = fresh_pin(&signer);
+    let context = "a".repeat(64);
+    let issue = [
+        "recover",
+        "token-issue",
+        current.path(),
+        l.path(),
+        a.path(),
+        old.path(),
+        new.path(),
+        &h,
+        &od,
+        &nd,
+        &pin,
+        "120",
+    ];
+    let finish = || {
+        let (c, m) = cli(&issue, &key);
+        assert_eq!(c, 0, "{m}");
+        assert_eq!(
+            cli(
+                &[
+                    "recover",
+                    "token-verify",
+                    current.path(),
+                    l.path(),
+                    a.path(),
+                    old.path(),
+                    new.path(),
+                    &h,
+                    &od,
+                    &nd,
+                    token_nonce(&m)
+                ],
+                b"invalid"
+            )
+            .0,
+            2
+        );
+    };
+    finish();
+    fs::copy(
+        current.0.join("recoverytoken.conf"),
+        prior.0.join("recoverytoken.conf"),
+    )
+    .unwrap();
+    let (c, r) = cli(&["recover", "receipt", "recoverytoken", prior.path()], b"");
+    assert_eq!(c, 0);
+    let r = r.trim();
+    let (c, m) = cli(&["recover", "seal-prepare", prior.path(), &context], b"");
+    assert_eq!(c, 0);
+    assert_eq!(
+        cli(
+            &[
+                "recover",
+                "anchor-init",
+                vault.path(),
+                prior.path(),
+                &context,
+                &pin,
+                r
+            ],
+            &fresh_payload(&signer, &m, SEAL_NS)
+        )
+        .0,
+        0
+    );
+    let check = [
+        "recover",
+        "custody-check",
+        vault.path(),
+        prior.path(),
+        r,
+        &context,
+        &pin,
+        "0",
+    ];
+    assert_eq!(cli(&check, b"").0, 0);
+    finish();
+    let (c, m) = cli(
+        &[
+            "recover",
+            "anchor-prepare",
+            prior.path(),
+            current.path(),
+            r,
+            &context,
+        ],
+        b"",
+    );
+    assert_eq!(c, 0);
+    let (c, next) = cli(
+        &["recover", "receipt", "recoverytoken", current.path()],
+        b"",
+    );
+    assert_eq!(c, 0);
+    let next = next.trim();
+    let good = fresh_payload(&signer, &m, ANCHOR_NS);
+    let advance = [
+        "recover",
+        "custody-advance",
+        vault.path(),
+        prior.path(),
+        current.path(),
+        r,
+        &context,
+        &pin,
+        "0",
+        next,
+    ];
+    let f = vault.0.join("anchorvault.conf");
+    let original = fs::read_to_string(&f).unwrap();
+    let bad_pin = fresh_pin(&k.key("wrong-custodian"));
+    let alt = "b".repeat(64);
+    for (from, to) in [
+        (format!("context={context}"), format!("context={alt}")),
+        (format!("pin={pin}"), format!("pin={bad_pin}")),
+        ("revision=0".into(), "revision=1".into()),
+    ] {
+        let bad = original.replace(&from, &to);
+        fs::write(&f, &bad).unwrap();
+        assert_eq!(cli(&check, b"").0, 2);
+        assert_eq!(cli(&advance, &good).0, 2);
+        assert_eq!(fs::read_to_string(&f).unwrap(), bad);
+    }
+    fs::write(&f, &original).unwrap();
+    for (i, v) in [
+        (5, alt.as_str()),
+        (6, bad_pin.as_str()),
+        (7, "00"),
+        (7, "1"),
+    ] {
+        let mut args = check;
+        args[i] = v;
+        assert_eq!(cli(&args, b"").0, 2);
+    }
+    let mut wrong = advance;
+    wrong[9] = &alt;
+    assert_eq!(cli(&wrong, &good).0, 2);
+    assert_eq!(fs::read_to_string(&f).unwrap(), original);
+    let run = || cli(&advance, &good);
+    let (x, y) = std::thread::scope(|s| {
+        let x = s.spawn(run);
+        let y = s.spawn(run);
+        (x.join().unwrap(), y.join().unwrap())
+    });
+    assert!(matches!((x.0, y.0), (0, 2) | (2, 0)));
+    assert_eq!(
+        cli(
+            &[
+                "recover",
+                "custody-check",
+                vault.path(),
+                current.path(),
+                next,
+                &context,
+                &pin,
+                "1"
+            ],
+            b""
+        )
+        .0,
+        0
+    );
+    assert_eq!(cli(&check, b"").0, 2);
+    assert_eq!(cli(&advance, &good).0, 2);
+    // An externally retained latest tuple detects a restored older valid vault.
+    fs::write(&f, &original).unwrap();
+    assert_eq!(
+        cli(
+            &[
+                "recover",
+                "custody-check",
+                vault.path(),
+                current.path(),
+                next,
+                &context,
+                &pin,
+                "1"
+            ],
+            b""
+        )
+        .0,
+        2
+    );
+    assert_eq!(cli(&check, b"").0, 0); // old expected tuple still accepts old data
+}

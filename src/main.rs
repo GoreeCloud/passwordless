@@ -9,7 +9,7 @@ use gc_passwordless::{
 };
 use std::{env, fs, io, process::ExitCode};
 
-const HELP: &str = "GoreeCloud Passwordless — owner-local development foundation\n\nUsage: gc-passwordless [--json] <status|doctor|capabilities|audit ssh-config|migrate --dry-run|policy default|policy check|device inspect|cert inspect|policy save DIR|policy show DIR|proof challenge|proof verify|device enroll DIR|device status DIR ID|device revoke DIR ID|nonce issue DIR ID SESSION TTL|nonce verify DIR ID SESSION|trust anchor DIR PRINCIPAL|trust krl DIR|trust status DIR|cert verify DIR PRINCIPAL CHALLENGE|ssh profile|signer fixture POLICY_DIR PRINCIPAL TTL|certflow issue REG TRUST ID SESSION PRINCIPAL TTL|certflow verify REG TRUST ID SESSION PRINCIPAL|trust revision DIR PRINCIPAL|trust successor OLD NEW PRINCIPAL EXPECTED_DIGEST|authority init DIR SNAP PRINCIPAL DIGEST|authority status DIR|authority revoke DIR OLD NEW DIGEST|authority issue DIR REG SNAP ID SESSION TTL|authority verify DIR REG SNAP ID SESSION|vault init DIR|vault status DIR|vault update DIR EXPECTED_REVISION|vault history DIR|recover inspect KIND DIR|recover receipt KIND DIR|recover compare KIND DIR DIGEST|ledger init DIR AUTH SNAP|ledger append DIR AUTH SNAP EXPECTED_HEAD|ledger status DIR|ledger verify DIR EXPECTED_HEAD|fresh key-id|fresh prepare LEDGER AUTH SNAP HEAD NONCE TTL|fresh verify LEDGER AUTH SNAP HEAD NONCE KEY_DIGEST|guard issue DIR LEDGER AUTH SNAP HEAD KEY_DIGEST TTL|guard verify DIR LEDGER AUTH SNAP HEAD NONCE|ledger revoke DIR AUTH OLD NEW HEAD DIGEST|recover reconcile LEDGER AUTH OLD NEW PRIOR_HEAD|trust prove OLD NEW PRINCIPAL OLD_DIGEST NEW_DIGEST|recover prepare LEDGER AUTH OLD NEW PRIOR_HEAD OLD_DIGEST NEW_DIGEST NONCE TTL|recover verify LEDGER AUTH OLD NEW PRIOR_HEAD OLD_DIGEST NEW_DIGEST NONCE APPROVER_PIN|recover token-issue DIR LEDGER AUTH OLD NEW PRIOR_HEAD OLD_DIGEST NEW_DIGEST APPROVER_PIN TTL|recover token-verify DIR LEDGER AUTH OLD NEW PRIOR_HEAD OLD_DIGEST NEW_DIGEST NONCE|recover token-status DIR|recover journal-review PRIOR CURRENT PRIOR_RECEIPT|recover seal-prepare DIR CONTEXT|recover seal-verify DIR CONTEXT SIGNER_PIN|recover anchor-prepare PRIOR CURRENT PRIOR_RECEIPT CONTEXT|recover anchor-verify PRIOR CURRENT PRIOR_RECEIPT CONTEXT SIGNER_PIN|recover anchor-init DIR JOURNAL CONTEXT SIGNER_PIN RECEIPT|recover anchor-status DIR|recover anchor-advance DIR PRIOR CURRENT EXPECTED_RECEIPT|recover anchor-check DIR JOURNAL EXPECTED_RECEIPT>\n       gc-passwordless --help | --version\n\nAudit and migration read an untrusted normalized sshd -T transcript from stdin.\nPolicy check and public credential inspection also read explicit stdin.\nPolicy save and registry operations write only explicit owner-local stores. No host changes, production credential issuance, authentication or authorization. Signer fixture creates disposable CA certificates only.\n";
+const HELP: &str = "GoreeCloud Passwordless — owner-local development foundation\n\nUsage: gc-passwordless [--json] <status|doctor|capabilities|audit ssh-config|migrate --dry-run|policy default|policy check|device inspect|cert inspect|policy save DIR|policy show DIR|proof challenge|proof verify|device enroll DIR|device status DIR ID|device revoke DIR ID|nonce issue DIR ID SESSION TTL|nonce verify DIR ID SESSION|trust anchor DIR PRINCIPAL|trust krl DIR|trust status DIR|cert verify DIR PRINCIPAL CHALLENGE|ssh profile|signer fixture POLICY_DIR PRINCIPAL TTL|certflow issue REG TRUST ID SESSION PRINCIPAL TTL|certflow verify REG TRUST ID SESSION PRINCIPAL|trust revision DIR PRINCIPAL|trust successor OLD NEW PRINCIPAL EXPECTED_DIGEST|authority init DIR SNAP PRINCIPAL DIGEST|authority status DIR|authority revoke DIR OLD NEW DIGEST|authority issue DIR REG SNAP ID SESSION TTL|authority verify DIR REG SNAP ID SESSION|vault init DIR|vault status DIR|vault update DIR EXPECTED_REVISION|vault history DIR|recover inspect KIND DIR|recover receipt KIND DIR|recover compare KIND DIR DIGEST|ledger init DIR AUTH SNAP|ledger append DIR AUTH SNAP EXPECTED_HEAD|ledger status DIR|ledger verify DIR EXPECTED_HEAD|fresh key-id|fresh prepare LEDGER AUTH SNAP HEAD NONCE TTL|fresh verify LEDGER AUTH SNAP HEAD NONCE KEY_DIGEST|guard issue DIR LEDGER AUTH SNAP HEAD KEY_DIGEST TTL|guard verify DIR LEDGER AUTH SNAP HEAD NONCE|ledger revoke DIR AUTH OLD NEW HEAD DIGEST|recover reconcile LEDGER AUTH OLD NEW PRIOR_HEAD|trust prove OLD NEW PRINCIPAL OLD_DIGEST NEW_DIGEST|recover prepare LEDGER AUTH OLD NEW PRIOR_HEAD OLD_DIGEST NEW_DIGEST NONCE TTL|recover verify LEDGER AUTH OLD NEW PRIOR_HEAD OLD_DIGEST NEW_DIGEST NONCE APPROVER_PIN|recover token-issue DIR LEDGER AUTH OLD NEW PRIOR_HEAD OLD_DIGEST NEW_DIGEST APPROVER_PIN TTL|recover token-verify DIR LEDGER AUTH OLD NEW PRIOR_HEAD OLD_DIGEST NEW_DIGEST NONCE|recover token-status DIR|recover journal-review PRIOR CURRENT PRIOR_RECEIPT|recover seal-prepare DIR CONTEXT|recover seal-verify DIR CONTEXT SIGNER_PIN|recover anchor-prepare PRIOR CURRENT PRIOR_RECEIPT CONTEXT|recover anchor-verify PRIOR CURRENT PRIOR_RECEIPT CONTEXT SIGNER_PIN|recover anchor-init DIR JOURNAL CONTEXT SIGNER_PIN RECEIPT|recover anchor-status DIR|recover anchor-advance DIR PRIOR CURRENT EXPECTED_RECEIPT|recover anchor-check DIR JOURNAL EXPECTED_RECEIPT|recover custody-check DIR JOURNAL RECEIPT CONTEXT SIGNER_PIN REVISION|recover custody-advance DIR PRIOR CURRENT RECEIPT CONTEXT SIGNER_PIN REVISION NEXT_RECEIPT>\n       gc-passwordless --help | --version\n\nAudit and migration read an untrusted normalized sshd -T transcript from stdin.\nPolicy check and public credential inspection also read explicit stdin.\nPolicy save and registry operations write only explicit owner-local stores. No host changes, production credential issuance, authentication or authorization. Signer fixture creates disposable CA certificates only.\n";
 
 fn presence(path: &str) -> &'static str {
     match fs::symlink_metadata(path) {
@@ -144,6 +144,15 @@ fn anchor_state(r: Result<anchorvault::State, freshguard::Error>, json: bool) ->
     }
     Ok(())
 }
+fn freshguard_revision(s: &str, json: bool) -> Result<u64, u8> {
+    let n = s
+        .parse::<u64>()
+        .map_err(|_| guard_error(freshguard::Error::Input, json))?;
+    if n.to_string() != s {
+        return Err(guard_error(freshguard::Error::Input, json));
+    }
+    Ok(n)
+}
 fn run() -> Result<(), u8> {
     let mut args: Vec<String> = env::args_os()
         .skip(1)
@@ -170,6 +179,44 @@ fn run() -> Result<(), u8> {
     }
     let parts: Vec<&str> = args.iter().map(String::as_str).collect();
     match parts.as_slice() {
+        ["recover", "custody-check", dir, journal, receipt, context, pin, rev] => {
+            use std::path::Path;
+            let revision = freshguard_revision(rev, json)?;
+            let e = anchorvault::Expected {
+                receipt,
+                context,
+                pin,
+                revision,
+            };
+            anchor_state(
+                anchorvault::custody_check(Path::new(dir), Path::new(journal), &e),
+                json,
+            )?;
+        }
+        ["recover", "custody-advance", dir, prior, current, receipt, context, pin, rev, next] => {
+            use std::path::Path;
+            let revision = freshguard_revision(rev, json)?;
+            let e = anchorvault::Expected {
+                receipt,
+                context,
+                pin,
+                revision,
+            };
+            let input = bounded_input(io::stdin().lock())
+                .map_err(|_| guard_error(freshguard::Error::Input, json))?;
+            anchor_state(
+                anchorvault::custody_advance(
+                    Path::new(dir),
+                    Path::new(prior),
+                    Path::new(current),
+                    &e,
+                    next,
+                    &input,
+                ),
+                json,
+            )?;
+        }
+
         ["recover", "anchor-init", dir, journal, context, pin, receipt] => {
             use std::path::Path;
             let input = bounded_input(io::stdin().lock())
@@ -705,11 +752,11 @@ fn run() -> Result<(), u8> {
         ["capabilities"] => {
             if json {
                 println!(
-                    r#"{{"schema":1,"implemented":["status","doctor","capabilities","audit ssh-config","migrate --dry-run","policy default","policy check","device inspect","cert inspect","policy save DIR","policy show DIR","proof challenge","proof verify","device enroll DIR","device status DIR ID","device revoke DIR ID","nonce issue DIR ID SESSION TTL","nonce verify DIR ID SESSION","trust anchor DIR PRINCIPAL","trust krl DIR","trust status DIR","cert verify DIR PRINCIPAL CHALLENGE","ssh profile","signer fixture POLICY_DIR PRINCIPAL TTL","certflow issue REG TRUST ID SESSION PRINCIPAL TTL","certflow verify REG TRUST ID SESSION PRINCIPAL","trust revision DIR PRINCIPAL","trust successor OLD NEW PRINCIPAL EXPECTED_DIGEST","authority init DIR SNAP PRINCIPAL DIGEST","authority status DIR","authority revoke DIR OLD NEW DIGEST","authority issue DIR REG SNAP ID SESSION TTL","authority verify DIR REG SNAP ID SESSION","vault init DIR","vault status DIR","vault update DIR EXPECTED_REVISION","vault history DIR","recover inspect KIND DIR","recover receipt KIND DIR","recover compare KIND DIR DIGEST","ledger init DIR AUTH SNAP","ledger append DIR AUTH SNAP EXPECTED_HEAD","ledger status DIR","ledger verify DIR EXPECTED_HEAD","fresh key-id","fresh prepare LEDGER AUTH SNAP HEAD NONCE TTL","fresh verify LEDGER AUTH SNAP HEAD NONCE KEY_DIGEST","guard issue DIR LEDGER AUTH SNAP HEAD KEY_DIGEST TTL","guard verify DIR LEDGER AUTH SNAP HEAD NONCE","ledger revoke DIR AUTH OLD NEW HEAD DIGEST","recover reconcile LEDGER AUTH OLD NEW PRIOR_HEAD","trust prove OLD NEW PRINCIPAL OLD_DIGEST NEW_DIGEST","recover prepare LEDGER AUTH OLD NEW PRIOR_HEAD OLD_DIGEST NEW_DIGEST NONCE TTL","recover verify LEDGER AUTH OLD NEW PRIOR_HEAD OLD_DIGEST NEW_DIGEST NONCE APPROVER_PIN","recover token-issue DIR LEDGER AUTH OLD NEW PRIOR_HEAD OLD_DIGEST NEW_DIGEST APPROVER_PIN TTL","recover token-verify DIR LEDGER AUTH OLD NEW PRIOR_HEAD OLD_DIGEST NEW_DIGEST NONCE","recover token-status DIR","recover journal-review PRIOR CURRENT PRIOR_RECEIPT","recover seal-prepare DIR CONTEXT","recover seal-verify DIR CONTEXT SIGNER_PIN","recover anchor-prepare PRIOR CURRENT PRIOR_RECEIPT CONTEXT","recover anchor-verify PRIOR CURRENT PRIOR_RECEIPT CONTEXT SIGNER_PIN","recover anchor-init DIR JOURNAL CONTEXT SIGNER_PIN RECEIPT","recover anchor-status DIR","recover anchor-advance DIR PRIOR CURRENT EXPECTED_RECEIPT","recover anchor-check DIR JOURNAL EXPECTED_RECEIPT"],"credential_issuance":false,"fixture_certificate_issuance":true,"host_mutation":false}}"#
+                    r#"{{"schema":1,"implemented":["status","doctor","capabilities","audit ssh-config","migrate --dry-run","policy default","policy check","device inspect","cert inspect","policy save DIR","policy show DIR","proof challenge","proof verify","device enroll DIR","device status DIR ID","device revoke DIR ID","nonce issue DIR ID SESSION TTL","nonce verify DIR ID SESSION","trust anchor DIR PRINCIPAL","trust krl DIR","trust status DIR","cert verify DIR PRINCIPAL CHALLENGE","ssh profile","signer fixture POLICY_DIR PRINCIPAL TTL","certflow issue REG TRUST ID SESSION PRINCIPAL TTL","certflow verify REG TRUST ID SESSION PRINCIPAL","trust revision DIR PRINCIPAL","trust successor OLD NEW PRINCIPAL EXPECTED_DIGEST","authority init DIR SNAP PRINCIPAL DIGEST","authority status DIR","authority revoke DIR OLD NEW DIGEST","authority issue DIR REG SNAP ID SESSION TTL","authority verify DIR REG SNAP ID SESSION","vault init DIR","vault status DIR","vault update DIR EXPECTED_REVISION","vault history DIR","recover inspect KIND DIR","recover receipt KIND DIR","recover compare KIND DIR DIGEST","ledger init DIR AUTH SNAP","ledger append DIR AUTH SNAP EXPECTED_HEAD","ledger status DIR","ledger verify DIR EXPECTED_HEAD","fresh key-id","fresh prepare LEDGER AUTH SNAP HEAD NONCE TTL","fresh verify LEDGER AUTH SNAP HEAD NONCE KEY_DIGEST","guard issue DIR LEDGER AUTH SNAP HEAD KEY_DIGEST TTL","guard verify DIR LEDGER AUTH SNAP HEAD NONCE","ledger revoke DIR AUTH OLD NEW HEAD DIGEST","recover reconcile LEDGER AUTH OLD NEW PRIOR_HEAD","trust prove OLD NEW PRINCIPAL OLD_DIGEST NEW_DIGEST","recover prepare LEDGER AUTH OLD NEW PRIOR_HEAD OLD_DIGEST NEW_DIGEST NONCE TTL","recover verify LEDGER AUTH OLD NEW PRIOR_HEAD OLD_DIGEST NEW_DIGEST NONCE APPROVER_PIN","recover token-issue DIR LEDGER AUTH OLD NEW PRIOR_HEAD OLD_DIGEST NEW_DIGEST APPROVER_PIN TTL","recover token-verify DIR LEDGER AUTH OLD NEW PRIOR_HEAD OLD_DIGEST NEW_DIGEST NONCE","recover token-status DIR","recover journal-review PRIOR CURRENT PRIOR_RECEIPT","recover seal-prepare DIR CONTEXT","recover seal-verify DIR CONTEXT SIGNER_PIN","recover anchor-prepare PRIOR CURRENT PRIOR_RECEIPT CONTEXT","recover anchor-verify PRIOR CURRENT PRIOR_RECEIPT CONTEXT SIGNER_PIN","recover anchor-init DIR JOURNAL CONTEXT SIGNER_PIN RECEIPT","recover anchor-status DIR","recover anchor-advance DIR PRIOR CURRENT EXPECTED_RECEIPT","recover anchor-check DIR JOURNAL EXPECTED_RECEIPT","recover custody-check DIR JOURNAL RECEIPT CONTEXT SIGNER_PIN REVISION","recover custody-advance DIR PRIOR CURRENT RECEIPT CONTEXT SIGNER_PIN REVISION NEXT_RECEIPT"],"credential_issuance":false,"fixture_certificate_issuance":true,"host_mutation":false}}"#
                 );
             } else {
                 println!(
-                    "status, doctor, capabilities, audit ssh-config, migrate --dry-run, policy default, policy check, device inspect, cert inspect, policy save DIR, policy show DIR, proof challenge, proof verify, device enroll/status/revoke, nonce issue/verify, trust anchor/krl/status, cert verify, ssh profile, signer fixture, certflow issue/verify, trust revision/successor/prove, authority init/status/revoke/issue/verify, vault init/status/update/history, recover inspect/receipt/compare/reconcile/prepare/verify/token-issue/token-verify/token-status/journal-review/seal-prepare/seal-verify/anchor-prepare/anchor-verify/anchor-init/anchor-status/anchor-advance/anchor-check, ledger init/append/status/verify/revoke, fresh key-id/prepare/verify, guard issue/verify"
+                    "status, doctor, capabilities, audit ssh-config, migrate --dry-run, policy default, policy check, device inspect, cert inspect, policy save DIR, policy show DIR, proof challenge, proof verify, device enroll/status/revoke, nonce issue/verify, trust anchor/krl/status, cert verify, ssh profile, signer fixture, certflow issue/verify, trust revision/successor/prove, authority init/status/revoke/issue/verify, vault init/status/update/history, recover inspect/receipt/compare/reconcile/prepare/verify/token-issue/token-verify/token-status/journal-review/seal-prepare/seal-verify/anchor-prepare/anchor-verify/anchor-init/anchor-status/anchor-advance/anchor-check/custody-check/custody-advance, ledger init/append/status/verify/revoke, fresh key-id/prepare/verify, guard issue/verify"
                 );
             }
         }

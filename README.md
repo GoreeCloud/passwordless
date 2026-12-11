@@ -60,3 +60,5 @@ See [RecoverySeal](docs/RECOVERYSEAL.md) for detached signed checkpoints of comp
 See [RecoveryAnchor](docs/RECOVERYANCHOR.md) for signed forward links between completed journal receipts.
 
 See [AnchorVault](docs/ANCHORVAULT.md) for owner-local archive receipt retention and signed compare-and-swap advancement.
+
+See [AnchorCustody](docs/ANCHORCUSTODY.md) for guarded full-tuple comparison and signed successor advancement.
