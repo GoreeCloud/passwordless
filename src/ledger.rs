@@ -728,6 +728,21 @@ mod coordinated_tests {
                     (9..12).contains(&i),
                     "{phase:?}"
                 );
+                let plan = crate::recovery::ForwardContext {
+                    ledger: &ledger,
+                    authority: &auth,
+                    old: &old,
+                    new: &next,
+                    prior_head: &head,
+                    next_head: &summary.head,
+                    old_digest: &prior.digest,
+                    new_digest: &successor.digest,
+                };
+                assert_eq!(
+                    crate::recovery::forward_plan(&plan, &key).is_ok(),
+                    (9..12).contains(&i),
+                    "{phase:?}"
+                );
                 // A stale transaction must not advance an already published ledger.
                 if ledger_new && !ledger_locked {
                     let stale = Revoke {

@@ -39,7 +39,7 @@ pub struct State {
     pub version: u64,
 }
 impl State {
-    fn encode(&self) -> String {
+    pub(crate) fn encode(&self) -> String {
         format!(
             "schema=1\nid={}\nprincipal={}\ndigest={}\nversion={}\n",
             self.id, self.principal, self.digest, self.version

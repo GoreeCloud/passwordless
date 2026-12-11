@@ -57,3 +57,5 @@ Shared StoreFormat qualification: two test matrices cover 15 actual child-proces
 RecoveryToken verification lifecycle qualification: 26 actual SIGKILL cases across pending consumption, verification, outcome publication and unlock; replay refused at all tested boundaries.
 
 Coordinated revocation qualification: 20 SIGKILL cases through successor snapshot, ledger and authority publication and unlock. Verified recovery diagnoses, exact additive successor, preserved markers and stale retry refusal. No power-loss or repair qualification.
+
+ForwardPlan development subset: independently expected prior/next heads and old/new digests, exact additive proof, RecoveryApprove evidence binding, proposed raw authority SHA-256 and unchanged published ledger/snapshot receipts. No execution or repair authorization.

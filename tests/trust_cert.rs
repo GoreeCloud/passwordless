@@ -3731,3 +3731,125 @@ fn anchorcustody_checks_all_expected_metadata_and_successor() {
     );
     assert_eq!(cli(&check, b"").0, 0); // old expected tuple still accepts old data
 }
+
+#[test]
+fn forward_plan_exact_target_and_obstruction_refusal() {
+    let (old, k, a, l, new, user, _signer, h, od, nd) = approve_fixture();
+    let key = fs::read(user.with_extension("pub")).unwrap();
+    let ledger = l.0.join("trust-ledger.conf");
+    let auth = a.0.join("authority.conf");
+    let original = fs::read_to_string(&auth).unwrap();
+    let ledger_bytes = fs::read_to_string(&ledger).unwrap();
+    let next = ledger_bytes
+        .lines()
+        .last()
+        .unwrap()
+        .split(' ')
+        .last()
+        .unwrap();
+    let (_, version) = revision(&new);
+    let args = [
+        "--json",
+        "recover",
+        "forward-plan",
+        l.path(),
+        a.path(),
+        old.path(),
+        new.path(),
+        &h,
+        next,
+        &od,
+        &nd,
+    ];
+    let (code, o) = cli(&args, &key);
+    assert_eq!(code, 0, "{o}");
+    let sha = |b: &str| {
+        let mut child = std::process::Command::new("/usr/bin/sha256sum")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), b.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    let target = original
+        .lines()
+        .map(|line| {
+            if line.starts_with("digest=") {
+                format!("digest={nd}")
+            } else if line.starts_with("version=") {
+                format!("version={version}")
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    assert!(o.contains(&format!(
+        "\"current_authority_sha256\":\"{}\"",
+        sha(&original)
+    )));
+    assert!(o.contains(&format!("\"target_authority_sha256\":\"{}\"", sha(&target))));
+    assert!(o.contains(&format!("\"next_head\":\"{next}\"")));
+    assert!(o.contains("\"repair_authorized\":false") && o.contains("\"store_mutation\":false"));
+    let (_, statement) = cli(
+        &[
+            "recover",
+            "prepare",
+            l.path(),
+            a.path(),
+            old.path(),
+            new.path(),
+            &h,
+            &od,
+            &nd,
+            &"a".repeat(64),
+            "120",
+        ],
+        &key,
+    );
+    let evidence = statement
+        .lines()
+        .nth(2)
+        .unwrap()
+        .strip_prefix("evidence=")
+        .unwrap();
+    assert!(o.contains(&format!("\"evidence\":\"{evidence}\"")));
+    for (index, wrong) in [
+        (7, &"f".repeat(64)),
+        (8, &"e".repeat(64)),
+        (9, &"d".repeat(64)),
+        (10, &"c".repeat(64)),
+    ] {
+        let mut bad = args;
+        bad[index] = wrong;
+        assert_eq!(cli(&bad, &key).0, 2);
+    }
+    assert_eq!(
+        cli(
+            &args,
+            &fs::read(k.key("wrong-plan-key").with_extension("pub")).unwrap()
+        )
+        .0,
+        2
+    );
+    assert_eq!(fs::read_to_string(&auth).unwrap(), original);
+    assert_eq!(fs::read_to_string(&ledger).unwrap(), ledger_bytes);
+    let marker = a.0.join(".authority-lock");
+    assert_eq!(fs::read(&marker).unwrap(), b"fixture interrupted");
+    fs::write(&marker, b"changed interruption evidence").unwrap();
+    let (c, changed) = cli(&args, &key);
+    assert_eq!(c, 0);
+    assert_ne!(changed, o);
+    fs::remove_file(&marker).unwrap();
+    assert_eq!(cli(&args, &key).0, 2);
+    assert_eq!(fs::read_to_string(&auth).unwrap(), original);
+}

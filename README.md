@@ -68,3 +68,5 @@ See [publication interruption qualification](docs/PUBLICATION-QUALIFICATION.md) 
 See [RecoveryToken interruption qualification](docs/RECOVERYTOKEN-QUALIFICATION.md) for real SIGKILL review lifecycle testing.
 
 See [coordinated revocation interruption qualification](docs/COORDINATED-QUALIFICATION.md) for 20 actual subprocess termination cases.
+
+See [ForwardPlan](docs/FORWARD-PLAN.md) for read-only, exact target-record recovery proposals.
