@@ -83,15 +83,45 @@ pub(crate) fn validate_signature(sig: &str) -> Result<(), Error> {
         .strip_prefix("-----BEGIN SSH SIGNATURE-----\n")
         .and_then(|s| s.strip_suffix("-----END SSH SIGNATURE-----\n"))
         .ok_or(Error::Input)?;
-    if body.is_empty()
-        || !body.ends_with('\n')
-        || !body.lines().all(|l| {
-            !l.is_empty()
-                && l.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
-        })
-    {
+    // split_terminator preserves CR bytes; lines() silently strips CRLF.
+    // Reject ambiguous framing before invoking any external verifier.
+    if body.is_empty() || !body.ends_with('\n') {
         return Err(Error::Input);
+    }
+    let mut encoded = Vec::with_capacity(body.len());
+    for line in body.split_terminator('\n') {
+        if line.is_empty()
+            || !line
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+        {
+            return Err(Error::Input);
+        }
+        encoded.extend_from_slice(line.as_bytes());
+    }
+    if encoded.is_empty() || encoded.len() % 4 != 0 {
+        return Err(Error::Input);
+    }
+    let padding = encoded.iter().rev().take_while(|&&b| b == b'=').count();
+    if padding > 2 || encoded[..encoded.len() - padding].contains(&b'=') {
+        return Err(Error::Input);
+    }
+    // Base64 unused trailing bits must be zero, otherwise multiple encodings
+    // represent the same bytes. This is framing only, not signature validity.
+    if padding > 0 {
+        let last = encoded[encoded.len() - padding - 1];
+        let value = match last {
+            b'A'..=b'Z' => last - b'A',
+            b'a'..=b'z' => last - b'a' + 26,
+            b'0'..=b'9' => last - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return Err(Error::Input),
+        };
+        let mask = if padding == 2 { 15 } else { 3 };
+        if value & mask != 0 {
+            return Err(Error::Input);
+        }
     }
     Ok(())
 }
@@ -161,6 +191,30 @@ mod tests {
         ))
         .is_err());
     }
+    #[test]
+    fn canonical_armor_framing() {
+        let armor = |body: &str| {
+            format!("-----BEGIN SSH SIGNATURE-----\n{body}-----END SSH SIGNATURE-----\n")
+        };
+        for body in ["AAAA\n", "AA==\n", "AAA=\n", "AA\nAA\n"] {
+            assert_eq!(validate_signature(&armor(body)), Ok(()));
+        }
+        for body in [
+            "AAAA\r\n",
+            "AA\r\nAA\n",
+            "AAAA\n\n",
+            "AAA\n",
+            "A===\n",
+            "AA==AAAA\n",
+            "AB==\n",
+            "AAB=\n",
+            "AA=A\n",
+            "====\n",
+        ] {
+            assert_eq!(validate_signature(&armor(body)), Err(Error::Input));
+        }
+    }
+
     #[test]
     fn invalid_signature_framing() {
         assert!(parse(&format!(
