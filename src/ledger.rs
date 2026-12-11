@@ -272,6 +272,70 @@ pub fn verify(path: &Path, expected: &str) -> Result<Summary, Error> {
     })
 }
 
+/// A strictly advancing pair of independently retained local checkpoints.
+/// Neither a signed statement nor an access decision.
+pub struct Continuity {
+    pub prior_version: u64,
+    pub current_version: u64,
+    pub observed_advances: usize,
+    pub entries: usize,
+}
+pub struct ContinuityPins<'a> {
+    pub authority: &'a str,
+    pub prior: &'a str,
+    pub current: &'a str,
+}
+
+pub fn continuity(
+    path: &Path,
+    auth: &Path,
+    snap: &Path,
+    pins: &ContinuityPins<'_>,
+) -> Result<Continuity, Error> {
+    if ![pins.authority, pins.prior, pins.current]
+        .iter()
+        .all(|v| hex(v))
+        || pins.prior == pins.current
+    {
+        return Err(Error::Input);
+    }
+    // Same lock order and active authority observation as existing proof.
+    locked(path, |s| {
+        let l = load(s)?;
+        let last = l.entries.last().ok_or(Error::Store)?;
+        if l.id != pins.authority || last.hash != pins.current {
+            return Err(Error::Conflict);
+        }
+        let pos = l
+            .entries
+            .iter()
+            .position(|e| e.hash == pins.prior)
+            .filter(|i| *i < l.entries.len() - 1)
+            .ok_or(Error::Conflict)?;
+        let prior_version = l.entries[pos].version;
+        let advances = l.entries.len() - pos - 1;
+        if last.version.checked_sub(prior_version) != Some(advances as u64) {
+            return Err(Error::Conflict);
+        }
+        authority::observe(auth, snap, |a| {
+            if a.id != l.id || a.version != last.version || a.digest != last.snapshot {
+                return Err(Error::Conflict);
+            }
+            // Recheck the ledger bytes while both cooperating locks are held.
+            if load(s)? != l {
+                return Err(Error::Store);
+            }
+            Ok(Continuity {
+                prior_version,
+                current_version: last.version,
+                observed_advances: advances,
+                entries: l.entries.len(),
+            })
+        })
+        .map_err(observe_error)?
+    })
+}
+
 fn observe_error(e: authority::Error) -> Error {
     if e == authority::Error::Store {
         Error::Store

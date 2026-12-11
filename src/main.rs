@@ -56,6 +56,7 @@ const COMMANDS: &[&str] = &[
     "ledger append DIR AUTH SNAP EXPECTED_HEAD",
     "ledger status DIR",
     "ledger verify DIR EXPECTED_HEAD",
+    "ledger continuity DIR AUTH SNAP AUTHORITY_ID PRIOR_HEAD CURRENT_HEAD",
     "fresh key-id",
     "fresh prepare LEDGER AUTH SNAP HEAD NONCE TTL",
     "fresh verify LEDGER AUTH SNAP HEAD NONCE KEY_DIGEST",
@@ -812,6 +813,28 @@ fn run() -> Result<(), u8> {
                 ledger::append(d, a, s, parts[5])
             };
             ledger_output(r, json)?;
+        }
+        ["ledger", "continuity", dir, auth, snap, id, prior, current] => {
+            use std::path::Path;
+            let pins = ledger::ContinuityPins {
+                authority: id,
+                prior,
+                current,
+            };
+            let r =
+                match ledger::continuity(Path::new(dir), Path::new(auth), Path::new(snap), &pins) {
+                    Ok(r) => r,
+                    Err(e) => return ledger_output(Err(e), json),
+                };
+            if json {
+                println!(
+                    r#"{{"schema":1,"status":"trust_continuity_matched","prior_version":{},"current_version":{},"observed_advances":{},"entries":{},"active_authority_matched":true,"retained_checkpoints_matched":true,"freshness_verified":false,"signer_authenticated":false,"complete_revocation_history_verified":false,"rollback_resistance_verified":false,"trust_records_modified":false,"authorized":false}}"#,
+                    r.prior_version, r.current_version, r.observed_advances, r.entries
+                );
+            } else {
+                println!("Trust continuity matched: {} -> {}, {} observed advances; no access authorization.",
+                         r.prior_version, r.current_version, r.observed_advances);
+            }
         }
         ["ledger", "status", dir] | ["ledger", "verify", dir, _] => {
             let d = std::path::Path::new(dir);

@@ -23,3 +23,28 @@ The chain detects changed entries without recomputed hashes and can detect trunc
 This is a fail-closed coordinated publication, not an atomic filesystem transaction spanning multiple directories. A failure after staging may leave an unused successor; a failure after ledger publication and before authority publication can leave the ledger ahead. Indeterminate publication errors retain both operation markers, blocking cooperating authority and ledger commands. A final lock-removal or sync error may leave an indeterminate outcome. Never automatically clear markers or restore a prior authority, ledger or KRL. Inspect all three stores with RecoveryGuard, preserve records, independently compare retained evidence, and obtain reviewed recovery authorization. The simulated post-ledger-publication error test confirms both markers survive and the prior authority bytes remain unchanged; this is not a real power-loss or disk fault test. The current owner, OS and filesystem remain trusted. No global freshness, rollback resistance, access authorization or production changes.
 
 See RecoveryGuard coordinated reconciliation for read-only diagnosis of authority/ledger/snapshot relationships after interrupted trust updates.
+
+## GoreeCloud signature capability — Trust Continuity
+
+    gc-passwordless --json ledger continuity DIR AUTH SNAP AUTHORITY_ID PRIOR_HEAD CURRENT_HEAD
+
+Compare three independently retained exact lowercase SHA-256 pins: authority
+identity, prior ledger head, and nominated current ledger head. The complete
+bounded canonical ledger must validate, contain the prior head strictly
+before its current tail, and show exact consecutive version progression.
+The active authority and nominated snapshot must match the tail while both
+existing operation locks are held in ledger-before-authority order. Repeat
+ledger readback under both locks. JSON reports only versions, entry counts
+and explicit assurance flags, not raw checkpoint pins or paths. No trust
+record is modified; the existing transient lock markers and public
+verification scratch behavior still apply. Refusal exits 2.
+
+This is an independently pinned **local observation**, not signed trust
+distribution, a complete revocation history, freshness, proof of every
+intermediate KRL's semantics, or global rollback resistance. A stale pair
+and restored matching stores can still pass. Retain pins through an
+independent authorized custody domain; do not derive them solely from the
+candidate ledger. No repair, activation, key enrollment or access grant.
+Identity, Vault, Mesh, Open Sync, UI, Wardveil and GoreeShield integrations
+remain required-unqualified. Actual live authority qualification is separate
+from the disposable fixture tests.
