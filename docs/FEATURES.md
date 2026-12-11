@@ -55,3 +55,5 @@ AnchorCustody development subset: compare independently retained receipt, contex
 Shared StoreFormat qualification: two test matrices cover 15 actual child-process SIGKILL boundaries across create-only and replacement publication. Marker-preserving refusal and post-unlink complete record observation tested; no host power-loss or disk fault qualification.
 
 RecoveryToken verification lifecycle qualification: 26 actual SIGKILL cases across pending consumption, verification, outcome publication and unlock; replay refused at all tested boundaries.
+
+Coordinated revocation qualification: 20 SIGKILL cases through successor snapshot, ledger and authority publication and unlock. Verified recovery diagnoses, exact additive successor, preserved markers and stale retry refusal. No power-loss or repair qualification.

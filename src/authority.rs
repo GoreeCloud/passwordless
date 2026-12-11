@@ -1,5 +1,6 @@
 //! Explicit owner-local active revision authority, not distributed trust.
 use crate::{
+    freshguard::Boundary,
     local::{self, Store},
     registry, trust,
 };
@@ -91,6 +92,14 @@ pub(crate) fn load(s: &Store) -> Result<State, Error> {
     State::decode(&s.read(STATE).map_err(|_| Error::Store)?)
 }
 fn write(s: &Store, r: &State, replace: bool) -> Result<(), Error> {
+    write_observed(s, r, replace, |_| {})
+}
+fn write_observed(
+    s: &Store,
+    r: &State,
+    replace: bool,
+    observe: impl Fn(Boundary),
+) -> Result<(), Error> {
     let stage = format!(
         ".authority-stage-{}",
         local::random_hex().map_err(|_| Error::Store)?
@@ -100,19 +109,30 @@ fn write(s: &Store, r: &State, replace: bool) -> Result<(), Error> {
         .map_err(|_| Error::Store)?;
     f.sync_all().map_err(|_| Error::Store)?;
     drop(f);
+    observe(Boundary::StageSynced);
     if replace {
         s.replace(&stage, STATE).map_err(|_| Error::Store)?;
+        observe(Boundary::Renamed);
     } else {
         s.link(&stage, STATE).map_err(|_| Error::Store)?;
         s.remove(&stage).map_err(|_| Error::Store)?;
     }
     s.sync().map_err(|_| Error::Store)?;
+    observe(Boundary::DirectorySynced);
     if load(s)? != *r {
         return Err(Error::Store);
     }
+    observe(Boundary::Readback);
     Ok(())
 }
 fn locked<T>(path: &Path, op: impl FnOnce(&Store) -> Result<T, Error>) -> Result<T, Error> {
+    locked_observed(path, op, |_| {})
+}
+fn locked_observed<T>(
+    path: &Path,
+    op: impl FnOnce(&Store) -> Result<T, Error>,
+    observe: impl Fn(Boundary),
+) -> Result<T, Error> {
     let s = Store::open(path).map_err(|_| Error::Store)?;
     let mut f = s.create(LOCK).map_err(|e| {
         if e.kind() == std::io::ErrorKind::AlreadyExists {
@@ -126,13 +146,16 @@ fn locked<T>(path: &Path, op: impl FnOnce(&Store) -> Result<T, Error>) -> Result
     f.sync_all().map_err(|_| Error::Store)?;
     s.sync().map_err(|_| Error::Store)?;
     drop(f);
+    observe(Boundary::MarkerSynced);
     inventory(&s)?;
     let r = op(&s);
     if matches!(r, Err(Error::Store)) {
         return r;
     }
     s.remove(LOCK).map_err(|_| Error::Store)?;
+    observe(Boundary::LockRemoved);
     s.sync().map_err(|_| Error::Store)?;
+    observe(Boundary::UnlockSynced);
     r
 }
 fn check(r: &State, path: &Path) -> Result<(), Error> {
@@ -189,30 +212,53 @@ pub(crate) fn advance_recorded(
     new: &Path,
     digest: &str,
     key: &str,
+    record: impl FnMut(&State, bool) -> Result<(), Error>,
+) -> Result<State, Error> {
+    advance_observed(path, old, new, digest, key, record, |_| {})
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AdvanceBoundary {
+    Lock(Boundary),
+    Snapshot(trust::SuccessorBoundary),
+    Publication(Boundary),
+}
+pub(crate) fn advance_observed(
+    path: &Path,
+    old: &Path,
+    new: &Path,
+    digest: &str,
+    key: &str,
     mut record: impl FnMut(&State, bool) -> Result<(), Error>,
+    observe: impl Fn(AdvanceBoundary),
 ) -> Result<State, Error> {
     if !hex(digest) {
         return Err(Error::Input);
     }
-    locked(path, |s| {
-        let mut r = load(s)?;
-        if r.digest != digest {
-            return Err(Error::Conflict);
-        }
-        check(&r, old)?;
-        record(&r, false)?;
-        let v = trust::successor(old, new, &r.principal, digest, key)
+    locked_observed(
+        path,
+        |s| {
+            let mut r = load(s)?;
+            if r.digest != digest {
+                return Err(Error::Conflict);
+            }
+            check(&r, old)?;
+            record(&r, false)?;
+            let v = trust::successor_observed(old, new, &r.principal, digest, key, |b| {
+                observe(AdvanceBoundary::Snapshot(b))
+            })
             .map_err(|_| Error::Verification)?;
-        if r.version.checked_add(1) != Some(v.version) {
-            return Err(Error::Store);
-        }
-        r.digest = v.digest;
-        r.version = v.version;
-        check(&r, new).map_err(|_| Error::Store)?;
-        record(&r, true).map_err(|_| Error::Store)?;
-        write(s, &r, true)?;
-        Ok(r)
-    })
+            if r.version.checked_add(1) != Some(v.version) {
+                return Err(Error::Store);
+            }
+            r.digest = v.digest;
+            r.version = v.version;
+            check(&r, new).map_err(|_| Error::Store)?;
+            record(&r, true).map_err(|_| Error::Store)?;
+            write_observed(s, &r, true, |b| observe(AdvanceBoundary::Publication(b)))?;
+            Ok(r)
+        },
+        |b| observe(AdvanceBoundary::Lock(b)),
+    )
 }
 
 pub fn issue(

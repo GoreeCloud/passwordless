@@ -1,6 +1,7 @@
 //! Local hash-linked observations of TrustAuthority; not an authority itself.
 use crate::{
     authority,
+    freshguard::Boundary,
     local::{self, Store},
     trust,
 };
@@ -158,12 +159,20 @@ fn load(s: &Store) -> Result<Ledger, Error> {
     Ledger::decode(&s.read(NAME)?)
 }
 fn locked<T>(path: &Path, op: impl FnOnce(&Store) -> Result<T, Error>) -> Result<T, Error> {
+    locked_observed(path, op, |_| {})
+}
+fn locked_observed<T>(
+    path: &Path,
+    op: impl FnOnce(&Store) -> Result<T, Error>,
+    observe: impl Fn(Boundary),
+) -> Result<T, Error> {
     let s = Store::open(path)?;
     let mut f = s.create(LOCK)?;
     f.write_all(b"ledger-operation-v1\n")?;
     f.sync_all()?;
     s.sync()?;
     drop(f);
+    observe(Boundary::MarkerSynced);
     for e in s.entries()? {
         let n = e?.file_name();
         if n != NAME && n != LOCK {
@@ -175,25 +184,39 @@ fn locked<T>(path: &Path, op: impl FnOnce(&Store) -> Result<T, Error>) -> Result
         return result;
     }
     s.remove(LOCK)?;
+    observe(Boundary::LockRemoved);
     s.sync()?;
+    observe(Boundary::UnlockSynced);
     result
 }
 fn write(s: &Store, l: &Ledger, replace: bool) -> Result<(), Error> {
+    write_observed(s, l, replace, |_| {})
+}
+fn write_observed(
+    s: &Store,
+    l: &Ledger,
+    replace: bool,
+    observe: impl Fn(Boundary),
+) -> Result<(), Error> {
     let stage = format!(".ledger-stage-{}", local::random_hex()?);
     let mut f = s.create(&stage)?;
     f.write_all(l.encode().as_bytes())?;
     f.sync_all()?;
     drop(f);
+    observe(Boundary::StageSynced);
     if replace {
         s.replace(&stage, NAME)?;
+        observe(Boundary::Renamed);
     } else {
         s.link(&stage, NAME)?;
         s.remove(&stage)?;
     }
     s.sync()?;
+    observe(Boundary::DirectorySynced);
     if load(s)? != *l {
         return Err(Error::Store);
     }
+    observe(Boundary::Readback);
     Ok(())
 }
 pub fn init(path: &Path, auth: &Path, snap: &Path) -> Result<Summary, Error> {
@@ -299,48 +322,84 @@ pub struct Revoke<'a> {
     pub key: &'a str,
 }
 pub fn revoke(path: &Path, c: &Revoke<'_>) -> Result<Summary, Error> {
-    revoke_with(path, c, write)
+    revoke_observed(path, c, |_| {})
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RevokeBoundary {
+    LedgerLock(Boundary),
+    LedgerPublication(Boundary),
+    Authority(authority::AdvanceBoundary),
+}
+fn revoke_observed(
+    path: &Path,
+    c: &Revoke<'_>,
+    observe: impl Fn(RevokeBoundary),
+) -> Result<Summary, Error> {
+    revoke_inner(
+        path,
+        c,
+        |s, l, replace| {
+            write_observed(s, l, replace, |b| {
+                observe(RevokeBoundary::LedgerPublication(b))
+            })
+        },
+        &observe,
+    )
+}
+#[cfg(test)]
 fn revoke_with(
     path: &Path,
     c: &Revoke<'_>,
     publish: impl FnOnce(&Store, &Ledger, bool) -> Result<(), Error>,
+) -> Result<Summary, Error> {
+    revoke_inner(path, c, publish, &|_| {})
+}
+fn revoke_inner(
+    path: &Path,
+    c: &Revoke<'_>,
+    publish: impl FnOnce(&Store, &Ledger, bool) -> Result<(), Error>,
+    observe: &impl Fn(RevokeBoundary),
 ) -> Result<Summary, Error> {
     let mut publish = Some(publish);
 
     if !hex(c.head) || !hex(c.digest) {
         return Err(Error::Input);
     }
-    locked(path, |s| {
-        let mut l = load(s)?;
-        if l.summary()?.head != c.head {
-            return Err(Error::Conflict);
-        }
-        if l.entries.len() == LIMIT {
-            return Err(Error::Limit);
-        }
-        authority::advance_recorded(
-            c.authority,
-            c.old,
-            c.new,
-            c.digest,
-            c.key,
-            |a, successor| {
-                if !successor {
-                    let last = l.entries.last().ok_or(authority::Error::Store)?;
-                    if a.id != l.id || a.version != last.version || a.digest != last.snapshot {
-                        return Err(authority::Error::Conflict);
+    locked_observed(
+        path,
+        |s| {
+            let mut l = load(s)?;
+            if l.summary()?.head != c.head {
+                return Err(Error::Conflict);
+            }
+            if l.entries.len() == LIMIT {
+                return Err(Error::Limit);
+            }
+            authority::advance_observed(
+                c.authority,
+                c.old,
+                c.new,
+                c.digest,
+                c.key,
+                |a, successor| {
+                    if !successor {
+                        let last = l.entries.last().ok_or(authority::Error::Store)?;
+                        if a.id != l.id || a.version != last.version || a.digest != last.snapshot {
+                            return Err(authority::Error::Conflict);
+                        }
+                        return Ok(());
                     }
-                    return Ok(());
-                }
-                l.append(a).map_err(|_| authority::Error::Store)?;
-                publish.take().ok_or(authority::Error::Store)?(s, &l, true)
-                    .map_err(|_| authority::Error::Store)
-            },
-        )
-        .map_err(observe_error)?;
-        l.summary()
-    })
+                    l.append(a).map_err(|_| authority::Error::Store)?;
+                    publish.take().ok_or(authority::Error::Store)?(s, &l, true)
+                        .map_err(|_| authority::Error::Store)
+                },
+                |b| observe(RevokeBoundary::Authority(b)),
+            )
+            .map_err(observe_error)?;
+            l.summary()
+        },
+        |b| observe(RevokeBoundary::LedgerLock(b)),
+    )
 }
 
 // Read-only observation of the last two entries; full chain is validated.
@@ -441,5 +500,251 @@ mod coordinated_tests {
         assert_eq!(fs::read(auth.join("authority.conf")).unwrap(), before_auth);
         assert!(auth.join(".authority-lock").exists());
         assert!(ledger.join(".ledger-lock").exists());
+    }
+
+    #[test]
+    #[ignore = "subprocess harness invoked by coordinated interruption matrix"]
+    fn coordinated_child() {
+        let Some(root) = std::env::var_os("GC_PW_TEST_COORDINATED_ROOT") else {
+            return;
+        };
+        let root = PathBuf::from(root);
+        assert_eq!(root.parent(), Some(std::env::temp_dir().as_path()));
+        assert!(root
+            .file_name()
+            .and_then(|s| s.to_str())
+            .and_then(|s| s.strip_prefix("gc-pw-coordinated-test-"))
+            .is_some_and(hex));
+        let fields = fs::read_to_string(root.join("context")).unwrap();
+        let f: Vec<_> = fields.lines().collect();
+        assert_eq!(f.len(), 2);
+        assert!(f.iter().all(|v| hex(v)));
+        let key = fs::read_to_string(root.join("revoked.pub")).unwrap();
+        let c = Revoke {
+            authority: &root.join("auth"),
+            old: &root.join("old"),
+            new: &root.join("next"),
+            head: f[0],
+            digest: f[1],
+            key: &key,
+        };
+        let target = std::env::var("GC_PW_TEST_COORDINATED_PHASE").unwrap();
+        let _ = revoke_observed(&root.join("ledger"), &c, |b| {
+            if format!("{b:?}") == target {
+                println!("COORDINATED_BOUNDARY {b:?}");
+                std::io::stdout().flush().unwrap();
+                std::thread::sleep(std::time::Duration::from_secs(30));
+                std::process::exit(97);
+            }
+        });
+        panic!("requested coordinated boundary not reached");
+    }
+    #[test]
+    fn coordinated_revocation_process_kill_matrix() {
+        use crate::{
+            freshguard::publication_tests::kill_child_at,
+            recovery::{self, Kind},
+            recoveryapprove,
+        };
+        use authority::AdvanceBoundary::{Lock, Publication, Snapshot};
+        use std::process::Stdio;
+        use trust::SuccessorBoundary as S;
+        use RevokeBoundary::{Authority, LedgerLock, LedgerPublication};
+        let phases = [
+            LedgerLock(Boundary::MarkerSynced),
+            Authority(Lock(Boundary::MarkerSynced)),
+            Authority(Snapshot(S::MarkerSynced)),
+            Authority(Snapshot(S::AnchorPublished)),
+            Authority(Snapshot(S::KrlPublished)),
+            Authority(Snapshot(S::Readback)),
+            Authority(Snapshot(S::MarkerRemoved)),
+            Authority(Snapshot(S::DirectorySynced)),
+            LedgerPublication(Boundary::StageSynced),
+            LedgerPublication(Boundary::Renamed),
+            LedgerPublication(Boundary::DirectorySynced),
+            LedgerPublication(Boundary::Readback),
+            Authority(Publication(Boundary::StageSynced)),
+            Authority(Publication(Boundary::Renamed)),
+            Authority(Publication(Boundary::DirectorySynced)),
+            Authority(Publication(Boundary::Readback)),
+            Authority(Lock(Boundary::LockRemoved)),
+            Authority(Lock(Boundary::UnlockSynced)),
+            LedgerLock(Boundary::LockRemoved),
+            LedgerLock(Boundary::UnlockSynced),
+        ];
+        for (i, phase) in phases.into_iter().enumerate() {
+            let t = Temp::new();
+            let old = t.dir("old");
+            let next = t.dir("next");
+            let auth = t.dir("auth");
+            let ledger = t.dir("ledger");
+            for n in ["ca", "revoked"] {
+                assert!(Command::new("/usr/bin/ssh-keygen")
+                    .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+                    .arg(t.0.join(n))
+                    .status()
+                    .unwrap()
+                    .success());
+            }
+            let krl = t.0.join("fixture.krl");
+            assert!(Command::new("/usr/bin/ssh-keygen")
+                .args(["-q", "-k", "-f"])
+                .arg(&krl)
+                .arg("/dev/null")
+                .status()
+                .unwrap()
+                .success());
+            let ca = fs::read_to_string(t.0.join("ca.pub")).unwrap();
+            let key = fs::read_to_string(t.0.join("revoked.pub")).unwrap();
+            trust::anchor(&old, "fixture", &ca).unwrap();
+            trust::import_krl(&old, &fs::read(krl).unwrap()).unwrap();
+            let prior = trust::revision(&old, "fixture").unwrap();
+            authority::init(&auth, &old, "fixture", &prior.digest).unwrap();
+            let head = init(&ledger, &auth, &old).unwrap().head;
+            let before_old = [
+                fs::read(old.join("anchor.conf")).unwrap(),
+                fs::read(old.join("revocations.krl")).unwrap(),
+            ];
+            fs::write(t.0.join("context"), format!("{head}\n{}\n", prior.digest)).unwrap();
+            let child = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "ledger::coordinated_tests::coordinated_child",
+                    "--nocapture",
+                    "--ignored",
+                ])
+                .env("GC_PW_TEST_COORDINATED_ROOT", &t.0)
+                .env("GC_PW_TEST_COORDINATED_PHASE", format!("{phase:?}"))
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            kill_child_at(child, format!("COORDINATED_BOUNDARY {phase:?}"));
+            let l = load(&Store::open(&ledger).unwrap()).unwrap();
+            let a = authority::load(&Store::open(&auth).unwrap()).unwrap();
+            let summary = l.summary().unwrap();
+            let ledger_new = i >= 9;
+            let auth_new = i >= 13;
+            let ledger_locked = i < 18;
+            let auth_locked = (1..16).contains(&i);
+            assert_eq!(
+                summary.version,
+                prior.version + u64::from(ledger_new),
+                "{phase:?}"
+            );
+            assert_eq!(summary.count, 1 + usize::from(ledger_new));
+            assert_eq!(a.version, prior.version + u64::from(auth_new));
+            assert_eq!(a.id, summary.authority);
+            assert_eq!(summary.head == head, !ledger_new);
+            assert_eq!(ledger.join(LOCK).exists(), ledger_locked);
+            assert_eq!(auth.join(".authority-lock").exists(), auth_locked);
+            assert_eq!(
+                next.join(".trust-successor-pending").exists(),
+                (2..6).contains(&i)
+            );
+            assert_eq!(next.join("anchor.conf").exists(), i >= 3);
+            assert_eq!(next.join("revocations.krl").exists(), i >= 4);
+            assert_eq!(
+                [
+                    fs::read(old.join("anchor.conf")).unwrap(),
+                    fs::read(old.join("revocations.krl")).unwrap()
+                ],
+                before_old
+            );
+            let lr = recovery::inspect(&ledger, Kind::Ledger).unwrap();
+            let ar = recovery::inspect(&auth, Kind::Authority).unwrap();
+            assert_eq!(lr.stages, usize::from(i == 8));
+            assert_eq!(ar.stages, usize::from(i == 12));
+            assert_eq!(
+                recovery::receipt(&ledger, Kind::Ledger).is_ok(),
+                !ledger_locked
+            );
+            assert_eq!(
+                recovery::receipt(&auth, Kind::Authority).is_ok(),
+                !auth_locked
+            );
+            assert_eq!(status(&ledger).is_ok(), !ledger_locked);
+            assert_eq!(authority::status(&auth).is_ok(), !auth_locked);
+            if ledger_locked {
+                assert_eq!(
+                    fs::read(ledger.join(LOCK)).unwrap(),
+                    b"ledger-operation-v1\n"
+                );
+            }
+            if auth_locked {
+                assert_eq!(
+                    fs::read(auth.join(".authority-lock")).unwrap(),
+                    b"authority-operation-v1\n"
+                );
+            }
+            let diagnosis = recovery::reconcile(&ledger, &auth, &old, &next, &head);
+            if (2..6).contains(&i) || i == 8 || i == 12 {
+                assert!(diagnosis.is_err(), "{phase:?}");
+            } else {
+                let r = diagnosis.unwrap();
+                let expected = if i < 2 {
+                    "prior_aligned"
+                } else if !ledger_new {
+                    "successor_staged_unrecorded"
+                } else if !auth_new {
+                    "ledger_ahead"
+                } else {
+                    "successor_aligned"
+                };
+                assert_eq!(r.status, expected, "{phase:?}");
+                assert!(r.prior_head_matched);
+                assert_eq!(r.unobstructed(), !ledger_locked && !auth_locked);
+            }
+            if i >= 6 {
+                let successor = trust::revision(&next, "fixture").unwrap();
+                assert_eq!(successor.version, prior.version + 1);
+                trust::prove(
+                    &old,
+                    &next,
+                    "fixture",
+                    &prior.digest,
+                    &successor.digest,
+                    &key,
+                )
+                .unwrap();
+                if ledger_new {
+                    assert_eq!(l.entries.last().unwrap().snapshot, successor.digest);
+                }
+                if auth_new {
+                    assert_eq!(a.digest, successor.digest);
+                }
+                let nonce = "a".repeat(64);
+                let c = recoveryapprove::Context {
+                    ledger: &ledger,
+                    authority: &auth,
+                    old: &old,
+                    new: &next,
+                    head: &head,
+                    old_digest: &prior.digest,
+                    new_digest: &successor.digest,
+                    nonce: &nonce,
+                };
+                assert_eq!(
+                    recoveryapprove::prepare(&c, &key, 120).is_ok(),
+                    (9..12).contains(&i),
+                    "{phase:?}"
+                );
+                // A stale transaction must not advance an already published ledger.
+                if ledger_new && !ledger_locked {
+                    let stale = Revoke {
+                        authority: &auth,
+                        old: &old,
+                        new: &next,
+                        head: &head,
+                        digest: &prior.digest,
+                        key: &key,
+                    };
+                    assert!(matches!(revoke(&ledger, &stale), Err(Error::Conflict)));
+                    assert_eq!(status(&ledger).unwrap().head, summary.head);
+                }
+            } else if i >= 2 {
+                assert!(trust::revision(&next, "fixture").is_err());
+                assert!(recovery::receipt(&next, Kind::Trust).is_err());
+            }
+        }
     }
 }
