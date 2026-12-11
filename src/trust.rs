@@ -437,6 +437,25 @@ pub fn successor(
     expected_digest: &str,
     revoked: &str,
 ) -> Result<Revision, Error> {
+    successor_observed(old, new, p, expected_digest, revoked, |_| {})
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SuccessorBoundary {
+    MarkerSynced,
+    AnchorPublished,
+    KrlPublished,
+    Readback,
+    MarkerRemoved,
+    DirectorySynced,
+}
+pub(crate) fn successor_observed(
+    old: &Path,
+    new: &Path,
+    p: &str,
+    expected_digest: &str,
+    revoked: &str,
+    observe: impl Fn(SuccessorBoundary),
+) -> Result<Revision, Error> {
     if !principal(p) || !challenge(expected_digest) {
         return Err(Error::Input);
     }
@@ -490,20 +509,26 @@ pub fn successor(
         .map_err(store)?;
     marker.sync_all().map_err(store)?;
     dest.sync().map_err(store)?;
+    observe(SuccessorBoundary::MarkerSynced);
     for e in dest.entries().map_err(store)? {
         if e.map_err(store)?.file_name() != SUCCESSOR_MARKER {
             return Err(Error::Store);
         }
     }
     publish(&dest, ANCHOR, format!("{expected}\n{key}").as_bytes())?;
+    observe(SuccessorBoundary::AnchorPublished);
     publish(&dest, KRL, &bytes)?;
+    observe(SuccessorBoundary::KrlPublished);
     if load_anchor(&dest)? != (expected, key)
         || dest.read_bytes(KRL, KRL_LIMIT).map_err(store)? != bytes
     {
         return Err(Error::Store);
     }
+    observe(SuccessorBoundary::Readback);
     dest.remove(SUCCESSOR_MARKER).map_err(store)?;
+    observe(SuccessorBoundary::MarkerRemoved);
     dest.sync().map_err(store)?;
+    observe(SuccessorBoundary::DirectorySynced);
     inventory(&dest)?;
     Ok(Revision {
         digest,
