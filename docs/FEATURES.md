@@ -51,3 +51,5 @@ RecoveryAnchor development subset: signed exact prior/next receipts, preserved c
 AnchorVault development subset: signed initialization, fixed archive context/pin, serialized expected-receipt advancement, independent receipt comparison and eighth RecoveryGuard store kind. No external custody or repair authority.
 
 AnchorCustody development subset: compare independently retained receipt, context, signer pin and revision under existing AnchorVault lock; require independently nominated successor receipt for signed advancement. No live custody backend.
+
+Shared StoreFormat qualification: two test matrices cover 15 actual child-process SIGKILL boundaries across create-only and replacement publication. Marker-preserving refusal and post-unlink complete record observation tested; no host power-loss or disk fault qualification.

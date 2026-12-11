@@ -31,3 +31,5 @@ RecoveryApprove verifies externally signed forward-recovery review evidence for 
 RecoveryGuard supports recoverytoken as a seventh store kind. Preserve interruption markers and never restore consumed challenge state.
 
 AnchorVault is the eighth recovery store kind; inspection and receipts check local record structure and exact bytes, not external authenticity or rollback resistance.
+
+The shared publication primitive now has [process interruption qualification](PUBLICATION-QUALIFICATION.md) for 15 SIGKILL boundaries using synthetic AnchorVault records. This does not qualify physical storage durability, multi-store atomicity or recovery authorization.

@@ -62,3 +62,5 @@ See [RecoveryAnchor](docs/RECOVERYANCHOR.md) for signed forward links between co
 See [AnchorVault](docs/ANCHORVAULT.md) for owner-local archive receipt retention and signed compare-and-swap advancement.
 
 See [AnchorCustody](docs/ANCHORCUSTODY.md) for guarded full-tuple comparison and signed successor advancement.
+
+See [publication interruption qualification](docs/PUBLICATION-QUALIFICATION.md) for the shared store SIGKILL test matrix and explicit power-loss limitations.
