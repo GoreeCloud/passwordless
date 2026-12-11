@@ -43,3 +43,5 @@ RecoveryApprove development subset: signed short-lived review of ledger-ahead ev
 RecoveryToken development subset: stored exact signed-review challenge, random nonce, pinned approver distinct from nominated key, consume-before-verification, same-boot expiry and seventh RecoveryGuard store kind. No repair authority.
 
 RecoveryJournal development subset: 64-entry outcome history co-published with RecoveryToken state; pending consumption blocks further attempts, redacted status and receipt coverage, explicit reviewer revocation and CA-key rejection at verification. No execution or signed audit history.
+
+RecoverySeal development subset: exact completed-journal receipt, external Ed25519 signature, independently expected archive context and signer pin, repeated read-only checks; no outcome provenance, freshness or repair authorization.

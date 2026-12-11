@@ -17,3 +17,5 @@ An inactive journal whose final outcome is superseded is structurally impossible
 ## Independently retained receipt comparison
 
 Development-only `gc-passwordless [--json] recover journal-review PRIOR CURRENT PRIOR_RECEIPT` compares two distinct owner-private, quiescent token directories. Obtain PRIOR_RECEIPT independently using existing recover receipt recoverytoken and keep the prior snapshot and receipt outside the current store's rollback domain. Refuses pending or obstructed snapshots, empty prior history, truncated or replaced history and changed terminal outcomes. Exit 2 on mismatch or refusal. No freshness, provenance, rollback resistance, enrollment or repair authorization established; a forged suffix can still look compatible. Neither store is written.
+
+For detached signed receipts of completed journals, see [RecoverySeal](RECOVERYSEAL.md). Preserve independently retained latest evidence; never restore consumed state based on a seal.

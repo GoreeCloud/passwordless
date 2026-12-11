@@ -3011,3 +3011,148 @@ fn journal_review_requires_prior_receipt_and_preserves_terminal_history() {
         prior
     );
 }
+
+const SEAL_NS: &str = "goreecloud-passwordless-recoveryseal-v1";
+#[test]
+fn recoveryseal_exact_receipt_and_tamper_detection() {
+    let (old, k, a, l, new, user, signer, h, od, nd) = approve_fixture();
+    let t = Temp::new();
+    let key = fs::read(user.with_extension("pub")).unwrap();
+    let pin = fresh_pin(&signer);
+    let context = "a".repeat(64);
+    let issue = [
+        "recover",
+        "token-issue",
+        t.path(),
+        l.path(),
+        a.path(),
+        old.path(),
+        new.path(),
+        &h,
+        &od,
+        &nd,
+        &pin,
+        "120",
+    ];
+    let (c, m) = cli(&issue, &key);
+    assert_eq!(c, 0, "{m}");
+    let prepare = ["recover", "seal-prepare", t.path(), &context];
+    assert_eq!(cli(&prepare, b"").0, 2);
+    let mut payload = key.clone();
+    payload.extend(fresh_payload(&signer, &m, TOKEN_NS));
+    assert_eq!(
+        cli(
+            &[
+                "recover",
+                "token-verify",
+                t.path(),
+                l.path(),
+                a.path(),
+                old.path(),
+                new.path(),
+                &h,
+                &od,
+                &nd,
+                token_nonce(&m)
+            ],
+            &payload
+        )
+        .0,
+        0
+    );
+    let (c, m) = cli(&prepare, b"");
+    assert_eq!(c, 0, "{m}");
+    let (c, receipt) = cli(&["recover", "receipt", "recoverytoken", t.path()], b"");
+    assert_eq!(c, 0);
+    assert_eq!(
+        m,
+        format!("{SEAL_NS}\ncontext={context}\nreceipt={}", receipt)
+    );
+    let file = t.0.join("recoverytoken.conf");
+    let original = fs::read_to_string(&file).unwrap();
+    let verify = ["--json", "recover", "seal-verify", t.path(), &context, &pin];
+    let signed = fresh_payload(&signer, &m, SEAL_NS);
+    let (c, o) = cli(&verify, &signed);
+    assert_eq!(c, 0, "{o}");
+    assert!(
+        o.contains("\"exact_receipt_matched\":true")
+            && o.contains("\"outcome_provenance_verified\":false")
+    );
+    assert_eq!(cli(&verify, &signed).0, 0); // detached archival evidence, not a freshness protocol
+    let mut wrong = verify;
+    wrong[4] = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    assert_eq!(cli(&wrong, &signed).0, 2);
+    let other = k.key("other-seal");
+    assert_eq!(cli(&verify, &fresh_payload(&other, &m, SEAL_NS)).0, 2);
+    assert_eq!(cli(&verify, &fresh_payload(&signer, &m, APPROVE_NS)).0, 2);
+    assert_eq!(fs::read_to_string(&file).unwrap(), original);
+    fs::write(&file, original.replace(" verified\n", " rejected\n")).unwrap();
+    assert_eq!(cli(&["recover", "token-status", t.path()], b"").0, 0);
+    assert_eq!(cli(&verify, &signed).0, 2);
+    fs::write(&file, &original).unwrap();
+    let (copy_code, _) = cli(&verify, &signed);
+    assert_eq!(copy_code, 0); // restoring identical bytes is not detected
+    let (c, m2) = cli(&issue, &key);
+    assert_eq!(c, 0);
+    assert_eq!(cli(&verify, &signed).0, 2);
+    assert_eq!(
+        cli(
+            &[
+                "recover",
+                "token-verify",
+                t.path(),
+                l.path(),
+                a.path(),
+                old.path(),
+                new.path(),
+                &h,
+                &od,
+                &nd,
+                token_nonce(&m2)
+            ],
+            b"invalid"
+        )
+        .0,
+        2
+    );
+    assert_eq!(cli(&verify, &signed).0, 2);
+}
+#[test]
+fn recoveryseal_refuses_legacy_empty_pending_and_obstructed() {
+    let t = Temp::new();
+    let context = "c".repeat(64);
+    let args = ["recover", "seal-prepare", t.path(), &context];
+    let file = t.0.join("recoverytoken.conf");
+    assert_eq!(cli(&args, b"").0, 2);
+    fs::write(&file, b"schema=1\ninactive=true\n").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(cli(&args, b"").0, 2);
+    fs::write(
+        &file,
+        b"recovery-journal=1\nstate\nschema=1\ninactive=true\n",
+    )
+    .unwrap();
+    assert_eq!(cli(&args, b"").0, 2);
+    let row = format!(
+        "entry={} {} {} ",
+        "a".repeat(64),
+        "b".repeat(64),
+        "c".repeat(64)
+    );
+    let state = "state\nschema=1\ninactive=true\n";
+    fs::write(
+        &file,
+        format!("recovery-journal=1\n{row}consumed_pending\n{state}"),
+    )
+    .unwrap();
+    assert_eq!(cli(&args, b"").0, 2);
+    let complete = format!("recovery-journal=1\n{row}rejected\n{state}");
+    fs::write(&file, &complete).unwrap();
+    assert_eq!(cli(&args, b"").0, 0);
+    let lock = t.0.join(".recoverytoken-lock");
+    fs::write(&lock, b"interrupted").unwrap();
+    fs::set_permissions(&lock, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(cli(&args, b"").0, 2);
+    assert!(lock.exists());
+    assert_eq!(fs::read_to_string(&file).unwrap(), complete);
+}
