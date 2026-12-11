@@ -49,3 +49,5 @@ RecoverySeal development subset: exact completed-journal receipt, external Ed255
 RecoveryAnchor development subset: signed exact prior/next receipts, preserved completed history and independent expected context/pin; next receipt returned for external retention. No automatic anchor advancement, fork prevention, repair or freshness.
 
 AnchorVault development subset: signed initialization, fixed archive context/pin, serialized expected-receipt advancement, independent receipt comparison and eighth RecoveryGuard store kind. No external custody or repair authority.
+
+AnchorCustody development subset: compare independently retained receipt, context, signer pin and revision under existing AnchorVault lock; require independently nominated successor receipt for signed advancement. No live custody backend.

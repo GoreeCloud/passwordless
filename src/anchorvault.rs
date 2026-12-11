@@ -119,11 +119,67 @@ pub fn status(path: &Path) -> Result<State, Error> {
         }
     })
 }
+/// Caller-provided state from an independent custody domain.
+pub struct Expected<'a> {
+    pub receipt: &'a str,
+    pub context: &'a str,
+    pub pin: &'a str,
+    pub revision: u64,
+}
+impl Expected<'_> {
+    fn valid(&self) -> bool {
+        [self.receipt, self.context, self.pin]
+            .iter()
+            .all(|v| freshguard::hex(v))
+    }
+    fn matches(&self, r: &State) -> bool {
+        self.receipt == r.receipt
+            && self.context == r.context
+            && self.pin == r.pin
+            && self.revision == r.revision
+    }
+}
+pub fn custody_advance(
+    path: &Path,
+    prior: &Path,
+    current: &Path,
+    expected: &Expected<'_>,
+    next: &str,
+    input: &str,
+) -> Result<State, Error> {
+    if !expected.valid() || !freshguard::hex(next) || next == expected.receipt {
+        return Err(Error::Input);
+    }
+    advance_inner(
+        path,
+        prior,
+        current,
+        expected.receipt,
+        Some((expected, next)),
+        input,
+    )
+}
+pub fn custody_check(path: &Path, journal: &Path, expected: &Expected<'_>) -> Result<State, Error> {
+    if !expected.valid() {
+        return Err(Error::Input);
+    }
+    check_inner(path, journal, expected.receipt, Some(expected))
+}
 pub fn advance(
     path: &Path,
     prior: &Path,
     current: &Path,
     expected: &str,
+    input: &str,
+) -> Result<State, Error> {
+    advance_inner(path, prior, current, expected, None, input)
+}
+fn advance_inner(
+    path: &Path,
+    prior: &Path,
+    current: &Path,
+    expected: &str,
+    custody: Option<(&Expected<'_>, &str)>,
     input: &str,
 ) -> Result<State, Error> {
     if !freshguard::hex(expected) {
@@ -134,7 +190,7 @@ pub fn advance(
             return Err(Error::Inactive);
         }
         let mut r = load(s)?;
-        if r.receipt != expected {
+        if r.receipt != expected || custody.is_some_and(|(e, _)| !e.matches(&r)) {
             return Err(Error::Context);
         }
         distinct(s, prior)?;
@@ -147,6 +203,9 @@ pub fn advance(
             archive: &r.context,
         };
         let next = recoveryanchor::verify(&c, &r.pin, input).map_err(|_| Error::Rejected)?;
+        if custody.is_some_and(|(_, expected_next)| next != expected_next) {
+            return Err(Error::Context);
+        }
         r.receipt = next;
         r.revision = revision;
         FORMAT.publish(s, &r.encode(), true)?;
@@ -154,6 +213,14 @@ pub fn advance(
     })
 }
 pub fn check(path: &Path, journal: &Path, expected: &str) -> Result<State, Error> {
+    check_inner(path, journal, expected, None)
+}
+fn check_inner(
+    path: &Path,
+    journal: &Path,
+    expected: &str,
+    custody: Option<&Expected<'_>>,
+) -> Result<State, Error> {
     if !freshguard::hex(expected) {
         return Err(Error::Input);
     }
@@ -164,6 +231,7 @@ pub fn check(path: &Path, journal: &Path, expected: &str) -> Result<State, Error
         let r = load(s)?;
         distinct(s, journal)?;
         if r.receipt != expected
+            || custody.is_some_and(|e| !e.matches(&r))
             || recovery::seal_receipt(journal).map_err(|_| Error::Rejected)? != r.receipt
         {
             return Err(Error::Context);
