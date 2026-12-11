@@ -325,6 +325,36 @@ pub(crate) fn seal_receipt(path: &Path) -> io::Result<String> {
     }
     Ok(pin)
 }
+// Validate both exact observations in one descriptor-anchored comparison.
+// A completed canonical journal can only advance by appending lifecycles.
+pub(crate) fn anchor_successor(prior: &Path, current: &Path, expected: &str) -> io::Result<String> {
+    if !hex(expected) {
+        return Err(refused());
+    }
+    let a = Store::open(prior)?;
+    let b = Store::open(current)?;
+    if a.identity()? == b.identity()? {
+        return Err(refused());
+    }
+    let (old, pin, ae) = journal_snapshot(&a)?;
+    let (new, next, be) = journal_snapshot(&b)?;
+    if pin != expected
+        || next == pin
+        || !recoverytoken::sealable(&old).map_err(|_| refused())?
+        || !recoverytoken::sealable(&new).map_err(|_| refused())?
+        || !recoverytoken::compatible_progression(&old, &new).map_err(|_| refused())?
+    {
+        return Err(refused());
+    }
+    if digest(&a, Kind::RecoveryToken, &ae)? != pin
+        || digest(&b, Kind::RecoveryToken, &be)? != next
+        || scan(&a, Kind::RecoveryToken)? != ae
+        || scan(&b, Kind::RecoveryToken)? != be
+    {
+        return Err(refused());
+    }
+    Ok(next)
+}
 pub fn journal_review(prior: &Path, current: &Path, expected: &str) -> io::Result<bool> {
     if !hex(expected) {
         return Err(refused());

@@ -3156,3 +3156,183 @@ fn recoveryseal_refuses_legacy_empty_pending_and_obstructed() {
     assert!(lock.exists());
     assert_eq!(fs::read_to_string(&file).unwrap(), complete);
 }
+
+const ANCHOR_NS: &str = "goreecloud-passwordless-recoveryanchor-v1";
+#[test]
+fn recoveryanchor_signed_forward_link_and_divergence() {
+    let (old, k, a, l, new, user, signer, h, od, nd) = approve_fixture();
+    let current = Temp::new();
+    let prior = Temp::new();
+    let key = fs::read(user.with_extension("pub")).unwrap();
+    let pin = fresh_pin(&signer);
+    let context = "a".repeat(64);
+    let issue = [
+        "recover",
+        "token-issue",
+        current.path(),
+        l.path(),
+        a.path(),
+        old.path(),
+        new.path(),
+        &h,
+        &od,
+        &nd,
+        &pin,
+        "120",
+    ];
+    let (c, m) = cli(&issue, &key);
+    assert_eq!(c, 0, "{m}");
+    assert_eq!(
+        cli(
+            &[
+                "recover",
+                "token-verify",
+                current.path(),
+                l.path(),
+                a.path(),
+                old.path(),
+                new.path(),
+                &h,
+                &od,
+                &nd,
+                token_nonce(&m)
+            ],
+            b"invalid"
+        )
+        .0,
+        2
+    );
+    let file = current.0.join("recoverytoken.conf");
+    let archived = prior.0.join("recoverytoken.conf");
+    fs::copy(&file, &archived).unwrap();
+    let (c, r) = cli(&["recover", "receipt", "recoverytoken", prior.path()], b"");
+    assert_eq!(c, 0);
+    let r = r.trim();
+    let prep = [
+        "recover",
+        "anchor-prepare",
+        prior.path(),
+        current.path(),
+        r,
+        &context,
+    ];
+    assert_eq!(cli(&prep, b"").0, 2);
+    let (c, m) = cli(&issue, &key);
+    assert_eq!(c, 0);
+    assert_eq!(cli(&prep, b"").0, 2);
+    let mut payload = key.clone();
+    payload.extend(fresh_payload(&signer, &m, TOKEN_NS));
+    assert_eq!(
+        cli(
+            &[
+                "recover",
+                "token-verify",
+                current.path(),
+                l.path(),
+                a.path(),
+                old.path(),
+                new.path(),
+                &h,
+                &od,
+                &nd,
+                token_nonce(&m)
+            ],
+            &payload
+        )
+        .0,
+        0
+    );
+    let (c, m) = cli(&prep, b"");
+    assert_eq!(c, 0, "{m}");
+    let (c, next) = cli(
+        &["recover", "receipt", "recoverytoken", current.path()],
+        b"",
+    );
+    assert_eq!(c, 0);
+    assert_eq!(
+        m,
+        format!("{ANCHOR_NS}\ncontext={context}\nprior={r}\nnext={next}")
+    );
+    let verify = [
+        "--json",
+        "recover",
+        "anchor-verify",
+        prior.path(),
+        current.path(),
+        r,
+        &context,
+        &pin,
+    ];
+    let signed = fresh_payload(&signer, &m, ANCHOR_NS);
+    let (c, o) = cli(&verify, &signed);
+    assert_eq!(c, 0, "{o}");
+    assert!(o.contains(next.trim()) && o.contains("\"repair_authorized\":false"));
+    assert_eq!(cli(&verify, &fresh_payload(&signer, &m, SEAL_NS)).0, 2);
+    assert_eq!(
+        cli(
+            &verify,
+            &fresh_payload(&k.key("wrong-anchor"), &m, ANCHOR_NS)
+        )
+        .0,
+        2
+    );
+    let mut wrong = verify;
+    wrong[6] = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    assert_eq!(cli(&wrong, &signed).0, 2);
+    let original = fs::read_to_string(&file).unwrap();
+    let prior_bytes = fs::read_to_string(&archived).unwrap();
+    fs::write(&file, original.replace(" verified\n", " expired\n")).unwrap();
+    assert_eq!(cli(&verify, &signed).0, 2);
+    fs::write(&file, original.replacen(" rejected\n", " expired\n", 1)).unwrap();
+    assert_eq!(cli(&prep, b"").0, 2);
+    fs::write(&file, &prior_bytes).unwrap();
+    assert_eq!(cli(&verify, &signed).0, 2);
+    fs::write(&file, &original).unwrap();
+    assert_eq!(cli(&verify, &signed).0, 0);
+    assert_eq!(fs::read_to_string(&archived).unwrap(), prior_bytes);
+}
+#[test]
+fn recoveryanchor_refuses_unsafe_and_wrong_prior() {
+    let a = Temp::new();
+    let b = Temp::new();
+    let row = format!(
+        "entry={} {} {} rejected\n",
+        "a".repeat(64),
+        "b".repeat(64),
+        "c".repeat(64)
+    );
+    let row2 = format!(
+        "entry={} {} {} expired\n",
+        "d".repeat(64),
+        "b".repeat(64),
+        "c".repeat(64)
+    );
+    let old = format!("recovery-journal=1\n{row}state\nschema=1\ninactive=true\n");
+    let new = format!("recovery-journal=1\n{row}{row2}state\nschema=1\ninactive=true\n");
+    for (t, bytes) in [(&a, &old), (&b, &new)] {
+        let f = t.0.join("recoverytoken.conf");
+        fs::write(&f, bytes).unwrap();
+        fs::set_permissions(&f, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let (c, r) = cli(&["recover", "receipt", "recoverytoken", a.path()], b"");
+    assert_eq!(c, 0);
+    let r = r.trim();
+    let context = "e".repeat(64);
+    let args = ["recover", "anchor-prepare", a.path(), b.path(), r, &context];
+    assert_eq!(cli(&args, b"").0, 0);
+    let mut wrong = args;
+    wrong[4] = &context;
+    assert_eq!(cli(&wrong, b"").0, 2);
+    let mut same = args;
+    same[3] = a.path();
+    assert_eq!(cli(&same, b"").0, 2);
+    let marker = b.0.join(".recoverytoken-lock");
+    fs::write(&marker, b"interrupted").unwrap();
+    fs::set_permissions(&marker, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(cli(&args, b"").0, 2);
+    assert!(marker.exists());
+    assert_eq!(
+        fs::read_to_string(b.0.join("recoverytoken.conf")).unwrap(),
+        new
+    );
+}
