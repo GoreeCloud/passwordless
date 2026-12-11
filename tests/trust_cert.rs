@@ -3079,6 +3079,24 @@ fn recoveryseal_exact_receipt_and_tamper_detection() {
             && o.contains("\"outcome_provenance_verified\":false")
     );
     assert_eq!(cli(&verify, &signed).0, 0); // detached archival evidence, not a freshness protocol
+                                            // Preserve the signed message and actual signature bytes but introduce
+                                            // noncanonical mixed line endings in the armor body.
+    let mut noncanonical = signed.clone();
+    let begin = b"-----BEGIN SSH SIGNATURE-----\n";
+    let start = noncanonical
+        .windows(begin.len())
+        .position(|w| w == begin)
+        .unwrap()
+        + begin.len();
+    let body_end = start
+        + noncanonical[start..]
+            .iter()
+            .position(|&b| b == b'\n')
+            .unwrap();
+    noncanonical.insert(body_end, b'\r');
+    assert_eq!(cli(&verify, &noncanonical).0, 2);
+    assert_eq!(cli(&verify, &signed).0, 0);
+
     let mut wrong = verify;
     wrong[4] = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     assert_eq!(cli(&wrong, &signed).0, 2);
