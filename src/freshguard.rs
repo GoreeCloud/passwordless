@@ -171,7 +171,7 @@ const FORMAT: StoreFormat = StoreFormat {
 // Private instrumentation points are used only by the unit-test child.
 // Production callers always supply a no-op callback, never a runtime switch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Boundary {
+pub(crate) enum Boundary {
     MarkerSynced,
     StageSynced,
     Linked,
@@ -186,7 +186,7 @@ impl StoreFormat {
     pub(crate) fn publish(&self, s: &Store, text: &str, replace: bool) -> Result<(), Error> {
         self.publish_observed(s, text, replace, |_| {})
     }
-    fn publish_observed(
+    pub(crate) fn publish_observed(
         &self,
         s: &Store,
         text: &str,
@@ -223,7 +223,7 @@ impl StoreFormat {
     ) -> Result<T, Error> {
         self.locked_observed(path, op, |_| {})
     }
-    fn locked_observed<T>(
+    pub(crate) fn locked_observed<T>(
         &self,
         path: &Path,
         op: impl FnOnce(&Store, bool) -> Result<T, Error>,
@@ -328,7 +328,7 @@ pub(crate) fn diagnostic_record(s: &Store) -> bool {
 }
 
 #[cfg(test)]
-mod publication_tests {
+pub(crate) mod publication_tests {
     use super::*;
     use crate::{anchorvault, recovery};
     use std::{
@@ -408,8 +408,27 @@ mod publication_tests {
         .unwrap();
         panic!("requested checkpoint not reached");
     }
-    fn run_case(replace: bool, phase: Boundary) {
+    pub(crate) fn kill_child_at(mut child: std::process::Child, expected: String) {
         use std::io::{BufRead, BufReader};
+        let output = BufReader::new(child.stdout.take().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            let seen = output
+                .lines()
+                .any(|line| line.is_ok_and(|line| line.ends_with(&expected)));
+            let _ = tx.send(seen);
+        });
+        let seen = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap_or(false);
+        let killed = child.kill();
+        let status = child.wait().unwrap();
+        reader.join().unwrap();
+        assert!(seen, "child missed boundary: {status}");
+        killed.unwrap();
+        assert_eq!(status.signal(), Some(9));
+    }
+    fn run_case(replace: bool, phase: Boundary) {
         let t = Temp::new();
         if replace {
             F.locked(&t.0, |s, exists| {
@@ -418,7 +437,7 @@ mod publication_tests {
             })
             .unwrap();
         }
-        let mut child = Command::new(std::env::current_exe().unwrap())
+        let child = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
                 "freshguard::publication_tests::publication_child",
@@ -434,24 +453,7 @@ mod publication_tests {
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
-        let output = BufReader::new(child.stdout.take().unwrap());
-        let expected = format!("PUBLICATION_BOUNDARY {phase:?}");
-        let (tx, rx) = std::sync::mpsc::channel();
-        let reader = std::thread::spawn(move || {
-            let seen = output
-                .lines()
-                .any(|line| line.is_ok_and(|line| line.ends_with(&expected)));
-            let _ = tx.send(seen);
-        });
-        let seen = rx
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .unwrap_or(false);
-        let killed = child.kill();
-        let status = child.wait().unwrap();
-        reader.join().unwrap();
-        assert!(seen, "child missed {phase:?}: {status}");
-        killed.unwrap();
-        assert_eq!(status.signal(), Some(9));
+        kill_child_at(child, format!("PUBLICATION_BOUNDARY {phase:?}"));
         let marker = t.0.join(F.lock);
         let unlocked = matches!(phase, Boundary::LockRemoved | Boundary::UnlockSynced);
         assert_eq!(marker.exists(), !unlocked, "marker {phase:?}");

@@ -1,7 +1,7 @@
 //! Single-use recovery review evidence, not a repair execution token.
 use crate::{
     fresh,
-    freshguard::{self, Error, StoreFormat},
+    freshguard::{self, Boundary, Error, StoreFormat},
     local::{self, Store},
     recoveryapprove, registry,
 };
@@ -159,40 +159,63 @@ pub fn issue(
         Ok(message)
     })
 }
+// Observation callbacks are internal; normal verification has no fault switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum VerifyBoundary {
+    Lock(Boundary),
+    Pending(Boundary),
+    BeforeVerification,
+    AfterVerification,
+    Outcome(Boundary),
+}
 pub fn verify(path: &Path, c: &recoveryapprove::Context<'_>, input: &str) -> Result<(), Error> {
+    verify_observed(path, c, input, |_| {})
+}
+fn verify_observed(
+    path: &Path,
+    c: &recoveryapprove::Context<'_>,
+    input: &str,
+    observe: impl Fn(VerifyBoundary),
+) -> Result<(), Error> {
     if !freshguard::hex(c.nonce) || input.len() > 24576 {
         return Err(Error::Input);
     }
-    FORMAT.locked(path, |s, exists| {
-        if !exists {
-            return Err(Error::Inactive);
-        }
-        let mut j = load(s)?;
-        if j.pending() {
-            return Err(Error::Store);
-        }
-        let a = j.active.take().ok_or(Error::Inactive)?;
-        if a.nonce() != Some(c.nonce) {
-            return Err(Error::Context);
-        }
-        j.entries.last_mut().ok_or(Error::Store)?.outcome = "consumed_pending".into();
-        j.save(s, true)?;
-        let result = (|| {
-            a.live()?;
-            recoveryapprove::verify_token(c, &a.pin, input, &a.message)
-                .map_err(|_| Error::Rejected)?;
-            a.live()
-        })();
-        let outcome = match result {
-            Ok(()) => "verified",
-            Err(Error::Expired) => "expired",
-            Err(Error::Store) => return result,
-            Err(_) => "rejected",
-        };
-        j.entries.last_mut().ok_or(Error::Store)?.outcome = outcome.into();
-        j.save(s, true)?;
-        result
-    })
+    FORMAT.locked_observed(
+        path,
+        |s, exists| {
+            if !exists {
+                return Err(Error::Inactive);
+            }
+            let mut j = load(s)?;
+            if j.pending() {
+                return Err(Error::Store);
+            }
+            let a = j.active.take().ok_or(Error::Inactive)?;
+            if a.nonce() != Some(c.nonce) {
+                return Err(Error::Context);
+            }
+            j.entries.last_mut().ok_or(Error::Store)?.outcome = "consumed_pending".into();
+            j.save_observed(s, true, |b| observe(VerifyBoundary::Pending(b)))?;
+            observe(VerifyBoundary::BeforeVerification);
+            let result = (|| {
+                a.live()?;
+                recoveryapprove::verify_token(c, &a.pin, input, &a.message)
+                    .map_err(|_| Error::Rejected)?;
+                a.live()
+            })();
+            observe(VerifyBoundary::AfterVerification);
+            let outcome = match result {
+                Ok(()) => "verified",
+                Err(Error::Expired) => "expired",
+                Err(Error::Store) => return result,
+                Err(_) => "rejected",
+            };
+            j.entries.last_mut().ok_or(Error::Store)?.outcome = outcome.into();
+            j.save_observed(s, true, |b| observe(VerifyBoundary::Outcome(b)))?;
+            result
+        },
+        |b| observe(VerifyBoundary::Lock(b)),
+    )
 }
 pub(crate) fn diagnostic_record(s: &Store) -> bool {
     load(s).is_ok_and(|j| !j.pending())
@@ -330,9 +353,17 @@ impl Journal {
             .is_some_and(|e| e.outcome == "consumed_pending")
     }
     fn save(&self, s: &Store, replace: bool) -> Result<(), Error> {
+        self.save_observed(s, replace, |_| {})
+    }
+    fn save_observed(
+        &self,
+        s: &Store,
+        replace: bool,
+        observe: impl FnMut(Boundary),
+    ) -> Result<(), Error> {
         let encoded = self.encode();
         Self::decode(&encoded)?;
-        FORMAT.publish(s, &encoded, replace)
+        FORMAT.publish_observed(s, &encoded, replace, observe)
     }
 }
 // Compatibility of two observed histories, never an authorization decision.
@@ -424,5 +455,326 @@ mod journal_shape_tests {
         assert!(Journal::decode(&journal.encode()).is_err());
         journal.entries.push(entry("d", "rejected"));
         assert!(Journal::decode(&journal.encode()).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
+    use crate::{authority, freshguard::publication_tests::kill_child_at, ledger, recovery, trust};
+    use std::{
+        fs,
+        io::Write,
+        os::unix::fs::{DirBuilderExt, PermissionsExt},
+        path::PathBuf,
+        process::{Command, Stdio},
+    };
+    struct Temp(PathBuf);
+    impl Temp {
+        fn new() -> Self {
+            let p = std::env::temp_dir().join(format!(
+                "gc-pw-token-crash-{}",
+                local::random_hex().unwrap()
+            ));
+            fs::DirBuilder::new().mode(0o700).create(&p).unwrap();
+            Self(p)
+        }
+        fn dir(&self, n: &str) -> PathBuf {
+            let p = self.0.join(n);
+            fs::DirBuilder::new().mode(0o700).create(&p).unwrap();
+            p
+        }
+    }
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    fn key(root: &Path, n: &str) -> PathBuf {
+        let p = root.join(n);
+        assert!(Command::new("/usr/bin/ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+            .arg(&p)
+            .status()
+            .unwrap()
+            .success());
+        p
+    }
+    struct Fixture {
+        root: Temp,
+        head: String,
+        od: String,
+        nd: String,
+        key: String,
+        pin: String,
+        signer: PathBuf,
+    }
+    impl Fixture {
+        fn new() -> Self {
+            let root = Temp::new();
+            let old = root.dir("old");
+            let new = root.dir("new");
+            let auth = root.dir("auth");
+            let ledger = root.dir("ledger");
+            let ca = key(&root.0, "ca");
+            let revoked = key(&root.0, "revoked");
+            let signer = key(&root.0, "reviewer");
+            let krl = root.0.join("empty.krl");
+            assert!(Command::new("/usr/bin/ssh-keygen")
+                .args(["-q", "-k", "-f"])
+                .arg(&krl)
+                .arg("/dev/null")
+                .status()
+                .unwrap()
+                .success());
+            trust::anchor(
+                &old,
+                "fixture",
+                &fs::read_to_string(ca.with_extension("pub")).unwrap(),
+            )
+            .unwrap();
+            trust::import_krl(&old, &fs::read(krl).unwrap()).unwrap();
+            let od = trust::revision(&old, "fixture").unwrap().digest;
+            authority::init(&auth, &old, "fixture", &od).unwrap();
+            let head = ledger::init(&ledger, &auth, &old).unwrap().head;
+            let prior = fs::read(auth.join("authority.conf")).unwrap();
+            let key = fs::read_to_string(revoked.with_extension("pub")).unwrap();
+            ledger::revoke(
+                &ledger,
+                &ledger::Revoke {
+                    authority: &auth,
+                    old: &old,
+                    new: &new,
+                    head: &head,
+                    digest: &od,
+                    key: &key,
+                },
+            )
+            .unwrap();
+            let nd = trust::revision(&new, "fixture").unwrap().digest;
+            // Reconstruct ledger-ahead evidence in this disposable fixture only.
+            fs::write(auth.join("authority.conf"), prior).unwrap();
+            for p in [auth.join(".authority-lock"), ledger.join(".ledger-lock")] {
+                fs::write(&p, b"fixture interrupted").unwrap();
+                fs::set_permissions(p, fs::Permissions::from_mode(0o600)).unwrap();
+            }
+            let pin =
+                fresh::key_id(&fs::read_to_string(signer.with_extension("pub")).unwrap()).unwrap();
+            Self {
+                root,
+                head,
+                od,
+                nd,
+                key,
+                pin,
+                signer,
+            }
+        }
+        fn payload(&self, m: &str) -> String {
+            let mut p = Command::new("/usr/bin/ssh-keygen")
+                .args(["-Y", "sign", "-f"])
+                .arg(&self.signer)
+                .args(["-n", recoveryapprove::TOKEN_NAMESPACE])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            p.stdin.take().unwrap().write_all(m.as_bytes()).unwrap();
+            let out = p.wait_with_output().unwrap();
+            assert!(out.status.success());
+            format!(
+                "{}{}{m}{}",
+                self.key,
+                fs::read_to_string(self.signer.with_extension("pub")).unwrap(),
+                String::from_utf8(out.stdout).unwrap()
+            )
+        }
+    }
+    fn context<'a>(
+        paths: &'a [PathBuf; 4],
+        head: &'a str,
+        od: &'a str,
+        nd: &'a str,
+        nonce: &'a str,
+    ) -> recoveryapprove::Context<'a> {
+        recoveryapprove::Context {
+            ledger: &paths[0],
+            authority: &paths[1],
+            old: &paths[2],
+            new: &paths[3],
+            head,
+            old_digest: od,
+            new_digest: nd,
+            nonce,
+        }
+    }
+    fn paths(root: &Path) -> [PathBuf; 4] {
+        ["ledger", "auth", "old", "new"].map(|n| root.join(n))
+    }
+    fn evidence(root: &Path) -> Vec<Vec<u8>> {
+        [
+            "ledger/trust-ledger.conf",
+            "ledger/.ledger-lock",
+            "auth/authority.conf",
+            "auth/.authority-lock",
+            "old/anchor.conf",
+            "old/revocations.krl",
+            "new/anchor.conf",
+            "new/revocations.krl",
+        ]
+        .iter()
+        .map(|n| fs::read(root.join(n)).unwrap())
+        .collect()
+    }
+    #[test]
+    #[ignore = "subprocess harness invoked by lifecycle matrices"]
+    fn token_child() {
+        let Some(root) = std::env::var_os("GC_PW_TEST_TOKEN_ROOT") else {
+            return;
+        };
+        let root = PathBuf::from(root);
+        assert_eq!(root.parent(), Some(std::env::temp_dir().as_path()));
+        assert!(root
+            .file_name()
+            .and_then(|s| s.to_str())
+            .and_then(|s| s.strip_prefix("gc-pw-token-crash-"))
+            .is_some_and(freshguard::hex));
+        let fields = fs::read_to_string(root.join("context")).unwrap();
+        let f: Vec<_> = fields.lines().collect();
+        assert_eq!(f.len(), 5);
+        assert!(f[..4].iter().all(|v| freshguard::hex(v)));
+        assert!(f[4].bytes().all(|b| b.is_ascii_digit()) && !f[4].is_empty());
+        let paths = paths(&root);
+        let c = context(&paths, f[0], f[1], f[2], f[3]);
+        let input = fs::read_to_string(root.join("payload")).unwrap();
+        let phase = std::env::var("GC_PW_TEST_TOKEN_PHASE").unwrap();
+        let _ = verify_observed(&root.join(format!("token-{}", f[4])), &c, &input, |b| {
+            if format!("{b:?}") == phase {
+                println!("TOKEN_BOUNDARY {b:?}");
+                std::io::stdout().flush().unwrap();
+                std::thread::sleep(std::time::Duration::from_secs(30));
+                std::process::exit(97);
+            }
+        });
+        panic!("requested token boundary not reached");
+    }
+    fn matrix(valid: bool) {
+        use VerifyBoundary::*;
+        let f = Fixture::new();
+        let root = &f.root.0;
+        let paths = paths(root);
+        let before = evidence(root);
+        let phases = [
+            Lock(Boundary::MarkerSynced),
+            Pending(Boundary::StageSynced),
+            Pending(Boundary::Renamed),
+            Pending(Boundary::DirectorySynced),
+            Pending(Boundary::Readback),
+            BeforeVerification,
+            AfterVerification,
+            Outcome(Boundary::StageSynced),
+            Outcome(Boundary::Renamed),
+            Outcome(Boundary::DirectorySynced),
+            Outcome(Boundary::Readback),
+            Lock(Boundary::LockRemoved),
+            Lock(Boundary::UnlockSynced),
+        ];
+        for (i, phase) in phases.into_iter().enumerate() {
+            let token = f.root.dir(&format!("token-{i}"));
+            let c = context(&paths, &f.head, &f.od, &f.nd, "");
+            let m = issue(&token, &c, &f.key, &f.pin, 120).unwrap();
+            let nonce = m.lines().nth(3).unwrap().strip_prefix("nonce=").unwrap();
+            let c = context(&paths, &f.head, &f.od, &f.nd, nonce);
+            let good = f.payload(&m);
+            let payload = if valid { good.as_str() } else { "invalid" };
+            // Establish the expected result without consuming this test challenge.
+            if valid {
+                recoveryapprove::verify_token(&c, &f.pin, &good, &m).unwrap();
+            }
+            fs::write(root.join("payload"), payload).unwrap();
+            fs::write(
+                root.join("context"),
+                format!("{}\n{}\n{}\n{nonce}\n{i}\n", f.head, f.od, f.nd),
+            )
+            .unwrap();
+            let original = fs::read_to_string(token.join(FORMAT.name)).unwrap();
+            let child = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "recoverytoken::lifecycle_tests::token_child",
+                    "--nocapture",
+                    "--ignored",
+                ])
+                .env("GC_PW_TEST_TOKEN_ROOT", root)
+                .env("GC_PW_TEST_TOKEN_PHASE", format!("{phase:?}"))
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            kill_child_at(child, format!("TOKEN_BOUNDARY {phase:?}"));
+            let bytes = fs::read_to_string(token.join(FORMAT.name)).unwrap();
+            let journal = Journal::decode(&bytes).unwrap();
+            let latest = &journal.entries.last().unwrap().outcome;
+            let unlocked = matches!(phase, Lock(Boundary::LockRemoved | Boundary::UnlockSynced));
+            let active = matches!(
+                phase,
+                Lock(Boundary::MarkerSynced) | Pending(Boundary::StageSynced)
+            );
+            let terminal = matches!(
+                phase,
+                Outcome(Boundary::Renamed | Boundary::DirectorySynced | Boundary::Readback)
+            ) || unlocked;
+            let expected = if active {
+                "active"
+            } else if terminal {
+                if valid {
+                    "verified"
+                } else {
+                    "rejected"
+                }
+            } else {
+                "consumed_pending"
+            };
+            assert_eq!(latest, expected, "{phase:?}");
+            assert_eq!(journal.entries.len(), 1);
+            assert_eq!(journal.active.is_some(), active);
+            let original_j = Journal::decode(&original).unwrap();
+            let entry = &journal.entries[0];
+            let old = &original_j.entries[0];
+            assert_eq!(
+                (&entry.nonce, &entry.evidence, &entry.pin),
+                (&old.nonce, &old.evidence, &old.pin)
+            );
+            assert_eq!(token.join(FORMAT.lock).exists(), !unlocked);
+            let report = recovery::inspect(&token, recovery::Kind::RecoveryToken).unwrap();
+            assert_eq!(
+                report.stages,
+                usize::from(matches!(
+                    phase,
+                    Pending(Boundary::StageSynced) | Outcome(Boundary::StageSynced)
+                ))
+            );
+            if unlocked {
+                assert_eq!(status(&token).unwrap().latest, expected);
+                assert!(recovery::receipt(&token, recovery::Kind::RecoveryToken).is_ok());
+                assert_eq!(verify(&token, &c, &good), Err(Error::Inactive));
+            } else {
+                assert_ne!(report.status(), "no_observed_obstruction");
+                assert_eq!(verify(&token, &c, &good), Err(Error::Busy));
+                assert_eq!(issue(&token, &c, &f.key, &f.pin, 120), Err(Error::Busy));
+                assert!(recovery::receipt(&token, recovery::Kind::RecoveryToken).is_err());
+                assert_eq!(fs::read(token.join(FORMAT.lock)).unwrap(), FORMAT.marker);
+            }
+            assert_eq!(fs::read_to_string(token.join(FORMAT.name)).unwrap(), bytes);
+            assert_eq!(evidence(root), before);
+        }
+    }
+    #[test]
+    fn verified_review_process_kill_matrix() {
+        matrix(true);
+    }
+    #[test]
+    fn rejected_review_process_kill_matrix() {
+        matrix(false);
     }
 }
