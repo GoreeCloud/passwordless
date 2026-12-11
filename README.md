@@ -58,3 +58,5 @@ See [RecoveryJournal](docs/RECOVERYJOURNAL.md) for bounded durable review outcom
 See [RecoverySeal](docs/RECOVERYSEAL.md) for detached signed checkpoints of completed recovery journals.
 
 See [RecoveryAnchor](docs/RECOVERYANCHOR.md) for signed forward links between completed journal receipts.
+
+See [AnchorVault](docs/ANCHORVAULT.md) for owner-local archive receipt retention and signed compare-and-swap advancement.

@@ -1,7 +1,7 @@
 //! Bounded read-only recovery inspection. No repair or authority decisions.
 use crate::{
-    authority, freshguard, ledger, local::Store, policy, policyvault, recoverytoken, registry,
-    trust,
+    anchorvault, authority, freshguard, ledger, local::Store, policy, policyvault, recoverytoken,
+    registry, trust,
 };
 use std::{io, os::unix::fs::MetadataExt, path::Path};
 const LIMIT: usize = 128;
@@ -14,6 +14,7 @@ pub enum Kind {
     Ledger,
     FreshGuard,
     RecoveryToken,
+    AnchorVault,
 }
 impl Kind {
     pub fn parse(s: &str) -> Option<Self> {
@@ -25,6 +26,7 @@ impl Kind {
             "ledger" => Some(Self::Ledger),
             "freshguard" => Some(Self::FreshGuard),
             "recoverytoken" => Some(Self::RecoveryToken),
+            "anchorvault" => Some(Self::AnchorVault),
             _ => None,
         }
     }
@@ -37,6 +39,7 @@ impl Kind {
             Self::Ledger => "ledger",
             Self::FreshGuard => "freshguard",
             Self::RecoveryToken => "recoverytoken",
+            Self::AnchorVault => "anchorvault",
         }
     }
 }
@@ -58,6 +61,12 @@ fn pref(s: &str, p: &str) -> bool {
 fn classify(k: Kind, n: &str) -> Class {
     use Class::*;
     match k {
+        Kind::AnchorVault => match n {
+            "anchorvault.conf" => Published,
+            ".anchorvault-lock" => Marker,
+            _ if pref(n, ".anchorvault-stage-") => Stage,
+            _ => Unknown,
+        },
         Kind::RecoveryToken => match n {
             "recoverytoken.conf" => Published,
             ".recoverytoken-lock" => Marker,
@@ -216,6 +225,7 @@ fn inspect_store(s: &Store, kind: Kind) -> io::Result<Report> {
             Kind::Ledger => ledger::diagnostic_record(s),
             Kind::FreshGuard => freshguard::diagnostic_record(s),
             Kind::RecoveryToken => recoverytoken::diagnostic_record(s),
+            Kind::AnchorVault => anchorvault::diagnostic_record(s),
         };
         if valid {
             r.valid += 1;
@@ -224,9 +234,12 @@ fn inspect_store(s: &Store, kind: Kind) -> io::Result<Report> {
         }
     }
     r.complete = match kind {
-        Kind::Policy | Kind::Authority | Kind::Ledger | Kind::FreshGuard | Kind::RecoveryToken => {
-            r.published == 1
-        }
+        Kind::Policy
+        | Kind::Authority
+        | Kind::Ledger
+        | Kind::FreshGuard
+        | Kind::RecoveryToken
+        | Kind::AnchorVault => r.published == 1,
         Kind::Registry => r.published <= 32,
         Kind::Trust => r.published == 2,
     };

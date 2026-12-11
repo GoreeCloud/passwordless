@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 use std::io::{self, Read};
+pub mod anchorvault;
 pub mod authority;
 pub mod credential;
 pub mod fresh;
