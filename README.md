@@ -54,3 +54,5 @@ See [RecoveryApprove](docs/RECOVERYAPPROVE.md) for signed forward-recovery revie
 See [RecoveryToken](docs/RECOVERYTOKEN.md) for durable single-use signed recovery review challenges; no repair execution.
 
 See [RecoveryJournal](docs/RECOVERYJOURNAL.md) for bounded durable review outcome history and reviewer revocation checks.
+
+See [RecoverySeal](docs/RECOVERYSEAL.md) for detached signed checkpoints of completed recovery journals.

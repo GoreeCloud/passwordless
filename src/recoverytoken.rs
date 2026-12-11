@@ -336,6 +336,16 @@ impl Journal {
     }
 }
 // Compatibility of two observed histories, never an authorization decision.
+// Seal only complete, nonempty, inactive canonical journals.
+pub(crate) fn sealable(s: &str) -> Result<bool, Error> {
+    let j = Journal::decode(s)?;
+    Ok(
+        s.starts_with(JOURNAL_HEADER)
+            && !j.entries.is_empty()
+            && !j.pending()
+            && j.active.is_none(),
+    )
+}
 pub(crate) fn compatible_progression(prior: &str, current: &str) -> Result<bool, Error> {
     let a = Journal::decode(prior)?;
     let b = Journal::decode(current)?;

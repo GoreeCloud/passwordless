@@ -314,6 +314,17 @@ fn journal_snapshot(s: &Store) -> io::Result<(String, String, Vec<Entry>)> {
         before,
     ))
 }
+pub(crate) fn seal_receipt(path: &Path) -> io::Result<String> {
+    let s = Store::open(path)?;
+    let (bytes, pin, entries) = journal_snapshot(&s)?;
+    if !recoverytoken::sealable(&bytes).map_err(|_| refused())?
+        || digest(&s, Kind::RecoveryToken, &entries)? != pin
+        || scan(&s, Kind::RecoveryToken)? != entries
+    {
+        return Err(refused());
+    }
+    Ok(pin)
+}
 pub fn journal_review(prior: &Path, current: &Path, expected: &str) -> io::Result<bool> {
     if !hex(expected) {
         return Err(refused());
