@@ -736,11 +736,11 @@ fn run() -> Result<(), u8> {
             .map_err(|e| trust_error(e, json))?;
             if json {
                 println!(
-                    r#"{{"schema":1,"status":"explicit_ed25519_addition_verified","old_count":{},"new_count":{},"krl_version":{},"additive_revocation_verified":true,"general_krl_supported":false,"freshness_verified":false,"repair_authorized":false,"authorized":false}}"#,
-                    r.old_count, r.new_count, r.version
+                    r#"{{"schema":1,"status":"explicit_{}_addition_verified","old_count":{},"new_count":{},"krl_version":{},"additive_revocation_verified":true,"general_krl_supported":false,"freshness_verified":false,"repair_authorized":false,"authorized":false}}"#,
+                    r.key_type, r.old_count, r.new_count, r.version
                 );
             } else {
-                println!("Explicit Ed25519 addition verified: {} to {} entries, version {}; no repair authorization.",r.old_count,r.new_count,r.version);
+                println!("Explicit {} addition verified: {} to {} entries, version {}; no repair authorization.",r.key_type,r.old_count,r.new_count,r.version);
             }
         }
 

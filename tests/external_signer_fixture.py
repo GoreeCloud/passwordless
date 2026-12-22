@@ -16,6 +16,7 @@ import sys
 import tempfile
 
 NAMESPACE = "goreecloud-passwordless-nonce-v1"
+CERT_NAMESPACE = "goreecloud-passwordless-certflow-v1"
 CURVE = b"nistp256"
 KEY_TYPE = b"ecdsa-sha2-nistp256"
 ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "TPM2TOOLS_TCTI": "device:/dev/tpmrm0"}
@@ -87,9 +88,9 @@ def public_blob(pem):
     return string(KEY_TYPE) + string(CURVE) + string(point)
 
 
-def sshsig(signer, blob, message):
+def sshsig(signer, blob, message, namespace=NAMESPACE):
     """Build an OpenSSH signature file as described in PROTOCOL.sshsig."""
-    fields = string(NAMESPACE.encode()) + string(b"") + string(b"sha512")
+    fields = string(namespace.encode()) + string(b"") + string(b"sha512")
     r, s = der_integers(signer.sign(b"SSHSIG" + fields + string(hashlib.sha512(message).digest())))
     signature = string(KEY_TYPE) + string(mpint(r) + mpint(s))
     body = base64.b64encode(b"SSHSIG" + struct.pack(">I", 1) + string(blob) + fields + string(signature)).decode()
@@ -127,9 +128,33 @@ def main(binary, backend):
             assert tool("nonce", "verify", store, device, session, data=good)["authorized"] is False
             answer = tool("nonce", "verify", store, device, session, data=good, code=2)
             assert answer["status"] == "challenge_not_active"
+        # A short-lived certificate for the same key, from a disposable authority.
+        policy, trust, successor = d / "policy", d / "trust", d / "successor"
+        for folder in (policy, trust, successor):
+            folder.mkdir(mode=0o700)
+        template = run([binary, "policy", "default"]).stdout
+        tool("policy", "save", policy, data=template)
+        issued = tool("signer", "fixture", policy, "fixture", "300", data=public)
+        certificate = base64.b64decode(issued["certificate"].split()[1])
+        tool("trust", "anchor", trust, "fixture", data=issued["ca_public_key"].encode() + b"\n")
+        krl = d / "empty.krl"
+        run(["/usr/bin/ssh-keygen", "-q", "-k", "-f", krl, "/dev/null"])
+        tool("trust", "krl", trust, data=krl.read_bytes())
+
+        def certified(folder, code):
+            answer = tool("certflow", "issue", store, folder, device, session, "fixture", "60")
+            text = (f"device={device}\nsession={session}\nnonce={answer['challenge']}\n"
+                    f"trust={answer['trust_snapshot']}\n").encode()
+            signature = sshsig(signer, certificate, text, CERT_NAMESPACE)
+            return tool("certflow", "verify", store, folder, device, session, "fixture", data=signature, code=code)
+
+        assert certified(trust, 0)["authorized"] is False
+        digest = tool("trust", "revision", trust, "fixture")["digest"]
+        tool("trust", "successor", trust, successor, "fixture", digest, data=public)
+        assert certified(successor, 2)["authorized"] is False
         tool("device", "revoke", store, device)
         assert tool("nonce", "issue", store, device, session, "60", code=2)["status"] == "device_revoked"
-        print(f"PASS: {signer.label} enrolled, 3 challenges answered once, replay, altered message and revoked device refused")
+        print(f"PASS: {signer.label} enrolled, 3 challenges and 1 certificate challenge answered; replay, altered message, revoked certificate and revoked device refused")
 
 
 if __name__ == "__main__":

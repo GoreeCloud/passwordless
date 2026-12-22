@@ -693,7 +693,7 @@ fn reconcile_inner(
         {
             return Err(refused());
         }
-        let key = trust::ca_key(p.key).map_err(|_| refused())?;
+        let key = trust::subject_key(p.key).map_err(|_| refused())?;
         trust::prove_store(
             &old.store,
             &new.store,
@@ -713,7 +713,7 @@ fn reconcile_inner(
         if prior.digest != e.old_digest || next.digest != e.new_digest {
             return Err(refused());
         }
-        let key = trust::ca_key(e.key).map_err(|_| refused())?;
+        let key = trust::subject_key(e.key).map_err(|_| refused())?;
         trust::prove_store(
             &old.store,
             &new.store,
@@ -724,7 +724,7 @@ fn reconcile_inner(
             e.reviewer,
         )
         .map_err(|_| refused())?;
-        let pin = crate::fresh::key_id(&key).map_err(|_| refused())?;
+        let pin = crate::fresh::subject_id(&key).map_err(|_| refused())?;
         let mut frame=format!("goreecloud-passwordless-recovery-evidence-v1\nauthority={}\nprior_head={head}\nnext_head={}\nold={}\nnew={}\nrevoked={pin}\n",auth.id,last.hash,prior.digest,next.digest);
         for o in all {
             let (dev, ino) = o.store.identity()?;

@@ -144,6 +144,20 @@ LogLevel ERROR
         checked=invoke(["--json","cert","verify",str(trust),user,challenge],sig)
         assert checked.returncode==0 and json.loads(checked.stdout)["authorized"] is False
         print("PASS PassSigner and CertGuard interoperability",flush=True)
+        subprocess.run([KEYGEN,"-q","-t","ecdsa","-b","256","-N","","-C","fixture","-f",str(d/"p256")],env=ENV,stdin=subprocess.DEVNULL,capture_output=True,timeout=12,check=True)
+        third=issue(data=(d/"p256.pub").read_bytes())
+        assert third.returncode==0
+        record=json.loads(third.stdout)
+        assert record["certificate"].startswith("ecdsa-sha2-nistp256-cert-v01@openssh.com ")
+        saved=(d/"ca.pub").read_text()
+        (d/"ca.pub").write_text(record["ca_public_key"]+"\n")
+        (d/"client-cert.pub").write_text(record["certificate"]+"\n")
+        connection("P-256 certificate accepted by isolated SSH",True,identity="p256")
+        connection("P-256 certificate with another private key",False,identity="wrongclient")
+        revocations(d/"p256.pub")
+        connection("P-256 certificate revoked by key",False,identity="p256")
+        revocations()
+        (d/"ca.pub").write_text(saved)
         # New fixture CA is independent; its certificate is rejected by prior snapshot.
         (d/"client-cert.pub").write_text(json.loads(second.stdout)["certificate"]+"\n")
         connection("separate ephemeral CA certificate rejected",False)
@@ -161,7 +175,7 @@ LogLevel ERROR
         assert invoke(["policy","save",str(short)],template.replace(b"certificate_ttl_seconds=900",b"certificate_ttl_seconds=60")).returncode==0
         assert issue(ttl="61",store=short).returncode==2
         print("PASS stored policy TTL enforced",flush=True)
-        print("15 isolated SSH scenarios and signer input/independence checks passed; no network listener",flush=True)
+        print("18 isolated SSH scenarios and signer input/independence checks passed; no network listener",flush=True)
 
 if __name__=="__main__":
     main(str(pathlib.Path(sys.argv[1]).resolve(strict=True)))

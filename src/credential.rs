@@ -54,6 +54,8 @@ const TYPES: &[(&str, &str)] = &[
 pub(crate) const ED25519: &str = "ssh-ed25519";
 // The key type held by TPM 2.0 chips and most platform key stores.
 pub(crate) const P256: &str = "ecdsa-sha2-nistp256";
+pub(crate) const ED25519_CERT: &str = "ssh-ed25519-cert-v01@openssh.com";
+pub(crate) const P256_CERT: &str = "ecdsa-sha2-nistp256-cert-v01@openssh.com";
 /// True for the one accepted spelling of a device public key. Base64 can spell
 /// the same bytes several ways, which would let one key be enrolled twice.
 /// OpenSSH still validates the key itself.
