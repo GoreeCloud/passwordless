@@ -124,6 +124,20 @@ fn command_discovery_inventory_consistent() {
     );
     assert!(!commands.iter().any(|c| c.contains("--apply")));
 }
+// A new command must state its trust boundary before it can be merged.
+#[test]
+fn threat_model_covers_every_command() {
+    let model = include_str!("../docs/THREAT-MODEL.md");
+    let (_, commands, _) = call(&["capabilities"], "");
+    for command in commands.lines() {
+        let name: Vec<_> = command
+            .split(' ')
+            .take_while(|word| !word.bytes().any(|b| b.is_ascii_uppercase()))
+            .collect();
+        let name = format!("`{}`", name.join(" "));
+        assert!(model.contains(&name), "{name} missing from threat model");
+    }
+}
 #[test]
 fn json_invalid_command_is_structured_and_redacted() {
     for args in [
