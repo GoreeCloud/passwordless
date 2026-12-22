@@ -20,9 +20,13 @@ impl Fixture {
         self.0.to_str().unwrap()
     }
     fn key(&self, name: &str) -> PathBuf {
+        self.typed_key(name, &["-t", "ed25519"])
+    }
+    fn typed_key(&self, name: &str, kind: &[&str]) -> PathBuf {
         let p = self.0.join(name);
         assert!(Command::new("/usr/bin/ssh-keygen")
-            .args(["-q", "-t", "ed25519", "-N", "", "-C", "fixture", "-f"])
+            .args(kind)
+            .args(["-q", "-N", "", "-C", "fixture", "-f"])
             .arg(&p)
             .status()
             .unwrap()
@@ -401,4 +405,61 @@ fn invalid_registry_inventory_preserves_lock() {
     assert_eq!(fs::read(&marker).unwrap(), b"registry-operation-v1\n");
     assert_eq!(cli(&["recover", "receipt", "registry", d.path()], b"").0, 2);
     assert_eq!(fs::read(&record).unwrap(), b"malformed fixture");
+}
+
+const P256: &[&str] = &["-t", "ecdsa", "-b", "256"];
+#[test]
+fn p256_device_is_single_use_and_revocable() {
+    let d = Fixture::new();
+    let k = Fixture::new();
+    let key = k.typed_key("key", P256);
+    let wrong = k.typed_key("wrong", P256);
+    let id = enroll(&d, &key);
+    let s = "a".repeat(64);
+    let n = issue(&d, &id, &s, "120");
+    let sig = sign(&key, &id, &s, &n);
+    let (c, o) = verify(&d, &id, &s, &sig);
+    assert_eq!(c, 0, "{o}");
+    assert!(o.contains("single_use_consumed") && o.contains("\"authorized\":false"));
+    let (c, o) = verify(&d, &id, &s, &sig);
+    assert!(c == 2 && o.contains("challenge_not_active"), "{o}");
+    let n = issue(&d, &id, &s, "120");
+    let (c, o) = verify(&d, &id, &s, &sign(&wrong, &id, &s, &n));
+    assert!(c == 2 && o.contains("signature_rejected"), "{o}");
+    let (c, o) = verify(&d, &id, &s, &sign(&key, &id, &s, &n));
+    assert!(c == 2 && o.contains("challenge_not_active"), "{o}");
+    let public = fs::read(key.with_extension("pub")).unwrap();
+    let (c, o) = cli(&["--json", "device", "enroll", d.path()], &public);
+    assert!(c == 2 && o.contains("device_key_already_registered"), "{o}");
+    assert_eq!(cli(&["device", "revoke", d.path(), &id], b"").0, 0);
+    assert_eq!(cli(&["nonce", "issue", d.path(), &id, &s, "60"], b"").0, 2);
+}
+#[test]
+fn p256_alternate_spelling_and_other_types_are_refused() {
+    let d = Fixture::new();
+    let k = Fixture::new();
+    let key = k.typed_key("key", P256);
+    let text = fs::read_to_string(key.with_extension("pub")).unwrap();
+    let line: Vec<_> = text.split(' ').take(2).collect();
+    let line = line.join(" ");
+    // Set an unused trailing bit: the same key bytes, spelled differently.
+    let last = line.as_bytes()[line.len() - 2];
+    let other = match last {
+        b'8' => '9',
+        b => char::from(b + 1),
+    };
+    let alias = format!("{}{other}=", &line[..line.len() - 2]);
+    assert_ne!(alias, line);
+    let refused = |input: &[u8]| {
+        let (c, o) = cli(&["--json", "device", "enroll", d.path()], input);
+        assert!(c == 2 && o.contains("invalid_registry_input"), "{o}");
+    };
+    refused(alias.as_bytes());
+    for (name, bits) in [("p384", "384"), ("p521", "521")] {
+        let other = k.typed_key(name, &["-t", "ecdsa", "-b", bits]);
+        refused(&fs::read(other.with_extension("pub")).unwrap());
+    }
+    let rsa = k.typed_key("rsa", &["-t", "rsa", "-b", "2048"]);
+    refused(&fs::read(rsa.with_extension("pub")).unwrap());
+    enroll(&d, &key);
 }

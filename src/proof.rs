@@ -68,8 +68,8 @@ fn parse(input: &str) -> Result<(&str, String, &str), Error> {
         return Err(Error::Input);
     }
     let (algorithm, _, key) = credential::normalize(key, Kind::Key).map_err(|_| Error::Input)?;
-    // Initial possession verification deliberately supports software Ed25519 only.
-    if algorithm != "ssh-ed25519" {
+    // Key types whose signatures need no hardware flags or counters checked.
+    if !matches!(algorithm, credential::ED25519 | credential::P256) {
         return Err(Error::Input);
     }
     validate_signature(sig)?;

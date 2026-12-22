@@ -1,6 +1,6 @@
 # Threat model
 
-> Internal revision rev.1 | Last edited 2026-12-22T12:07:40+00:00 | Development source; not released
+> Internal revision rev.2 | Last edited 2026-12-22T12:07:40+00:00 | Development source; not released
 
 This covers every command in the current development source. It says what each one
 protects, what it relies on, and what is still open. It is a self-review by the
@@ -94,7 +94,8 @@ and the current-state records need to live somewhere F cannot reach.
 - **Controls:** duplicate keys are refused, revocation cannot be undone, and at most
   32 keys are stored.
 - **Still open:** enrollment records a key that the owner supplies. It does not prove
-  who holds it or that it is on hardware. No real security key has been tested.
+  who holds it or that it is on hardware, including for P-256 keys. Hardware
+  attestation is not checked. No real security key has been tested.
 
 ### Trust, revocation and policy
 
