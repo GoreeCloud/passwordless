@@ -41,12 +41,15 @@ impl Drop for Scratch {
 }
 
 fn radar(json: bool, input: &[u8]) -> (Option<i32>, String, String) {
+    radar_kind("authorized-keys", json, input)
+}
+fn radar_kind(kind: &str, json: bool, input: &[u8]) -> (Option<i32>, String, String) {
     let mut command = Command::new(env!("CARGO_BIN_EXE_gc-passwordless"));
     if json {
         command.arg("--json");
     }
     let mut child = command
-        .args(["radar", "authorized-keys"])
+        .args(["radar", kind])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -190,5 +193,61 @@ fn refusals_are_structured_and_redacted() {
         let (code, output, error) = radar(false, input);
         assert_eq!((code, output.as_str()), (Some(2), ""));
         assert_eq!(error, format!("CredentialRadar refused: {status}\n"));
+    }
+}
+
+#[test]
+fn known_hosts_file_is_classified_without_disclosure() {
+    let s = Scratch::new();
+    let bare = |name: &str, args: &[&str]| {
+        let line = s.key(name, args);
+        line.split(' ').take(2).collect::<Vec<_>>().join(" ")
+    };
+    let old = bare("old", &["-t", "ed25519"]);
+    let new = bare("new", &["-t", "ed25519"]);
+    let weak = bare("weak", &["-t", "rsa", "-b", "1024"]);
+    let input = format!(
+        "# private-note\nprivate-host,192.0.2.7 {old} private-comment\nPRIVATE-HOST {new}\n\
+         * {weak}\n@revoked private-other {new}\n@private {new}\n"
+    );
+    let (code, output, error) = radar_kind("known-hosts", true, input.as_bytes());
+    assert_eq!((code, error.as_str()), (Some(0), ""));
+    let shown = r#""host_names_not_hashed""#;
+    let conflict = r#""different_key_for_same_host""#;
+    let expected = [
+        result(2, "ssh-ed25519", "256", conflict, shown),
+        result(
+            3,
+            "ssh-ed25519",
+            "256",
+            &format!(r#""key_also_marked_revoked",{conflict}"#),
+            shown,
+        ),
+        result(
+            4,
+            "ssh-rsa",
+            "1024",
+            r#""weak_key","matches_every_host""#,
+            shown,
+        ),
+        result(
+            5,
+            "ssh-ed25519",
+            "256",
+            "",
+            &format!(r#""marked_revoked",{shown}"#),
+        ),
+        result(6, "unrecognized", "null", r#""malformed_entry""#, ""),
+    ]
+    .join(",");
+    assert!(
+        output.ends_with(&format!("\"results\":[{expected}]}}\n")),
+        "{output}"
+    );
+    assert!(output.contains(r#""source":"untrusted_stdin_known_hosts","status":"review_required","entries":5,"entries_with_findings":4"#));
+    let (_, human, _) = radar_kind("known-hosts", false, input.as_bytes());
+    for text in [&output, &human] {
+        let text = text.to_lowercase();
+        assert!(!text.contains("private-") && !text.contains("aaaa") && !text.contains("192.0.2"));
     }
 }

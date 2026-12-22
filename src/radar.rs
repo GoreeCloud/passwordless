@@ -4,7 +4,6 @@
 use crate::credential;
 
 pub const ENTRY_LIMIT: usize = 256;
-pub const LINE_LIMIT: usize = 8192;
 pub const EXPIRY_WARNING_SECONDS: i64 = 30 * 86_400;
 // Local civil time can lead UTC by 14 hours and trail it by 12.
 const MAX_AHEAD_SECONDS: i64 = 14 * 3_600;
@@ -28,6 +27,7 @@ const TYPES: &[(&str, &str)] = &[
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     Input,
+    HostInput,
     PrivateKey,
     TooManyEntries,
     Unavailable,
@@ -37,6 +37,7 @@ impl Error {
     pub fn label(self) -> &'static str {
         match self {
             Self::Input => "invalid_authorized_keys_input",
+            Self::HostInput => "invalid_known_hosts_input",
             Self::PrivateKey => "private_key_material_refused",
             Self::TooManyEntries => "too_many_entries",
             Self::Unavailable => "inspection_unavailable",
@@ -60,6 +61,9 @@ pub enum Finding {
     DuplicateKey,
     CertificateAuthority,
     TouchNotRequired,
+    EveryHost,
+    AlsoRevoked,
+    ConflictingKey,
 }
 impl Finding {
     pub fn label(self) -> &'static str {
@@ -76,6 +80,9 @@ impl Finding {
             Self::DuplicateKey => "duplicate_key",
             Self::CertificateAuthority => "trusts_certificate_authority",
             Self::TouchNotRequired => "touch_not_required",
+            Self::EveryHost => "matches_every_host",
+            Self::AlsoRevoked => "key_also_marked_revoked",
+            Self::ConflictingKey => "different_key_for_same_host",
         }
     }
 }
@@ -86,6 +93,9 @@ pub enum Advisory {
     NoExpiry,
     Unrestricted,
     RsaBelow3072,
+    HostsVisible,
+    SharedKey,
+    MarkedRevoked,
 }
 impl Advisory {
     pub fn label(self) -> &'static str {
@@ -93,11 +103,14 @@ impl Advisory {
             Self::NoExpiry => "no_expiry",
             Self::Unrestricted => "no_source_command_or_restrict_limit",
             Self::RsaBelow3072 => "rsa_below_3072_bits",
+            Self::HostsVisible => "host_names_not_hashed",
+            Self::SharedKey => "key_used_on_several_lines",
+            Self::MarkedRevoked => "marked_revoked",
         }
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     pub line: usize,
     /// Fixed algorithm name, or "unrecognized".
@@ -108,7 +121,7 @@ pub struct Entry {
     pub advisories: Vec<Advisory>,
 }
 impl Entry {
-    fn unusable(line: usize, algorithm: &'static str, finding: Finding) -> Self {
+    pub(crate) fn unusable(line: usize, algorithm: &'static str, finding: Finding) -> Self {
         Self {
             line,
             algorithm,
@@ -147,15 +160,34 @@ struct Options {
     expiry: Option<(i64, bool)>,
 }
 
+/// One public key as written, before OpenSSH has decoded it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct KeyText<'a> {
+    pub name: &'static str,
+    label: &'static str,
+    pub blob: &'a str,
+}
+impl KeyText<'_> {
+    pub fn hardware_backed(&self) -> bool {
+        self.name.starts_with("sk-")
+    }
+    pub fn strength(&self, bits: u32, findings: &mut Vec<Finding>, advisories: &mut Vec<Advisory>) {
+        match self.label {
+            "DSA" => findings.push(Finding::WeakKey),
+            "RSA" if bits < 2048 => findings.push(Finding::WeakKey),
+            "RSA" if bits < 3072 => advisories.push(Advisory::RsaBelow3072),
+            _ => {}
+        }
+    }
+}
+
 struct Candidate<'a> {
     line: usize,
-    name: &'static str,
-    label: &'static str,
-    blob: &'a str,
+    key: KeyText<'a>,
     options: Options,
 }
 
-fn is_blank(c: char) -> bool {
+pub(crate) fn is_blank(c: char) -> bool {
     matches!(c, ' ' | '\t')
 }
 
@@ -347,31 +379,19 @@ fn certificate_type(token: &str) -> bool {
     token.ends_with("-cert-v01@openssh.com")
 }
 
-fn parse_line(number: usize, line: &str) -> Result<Candidate<'_>, Entry> {
-    let bad = |algorithm, finding| Err(Entry::unusable(number, algorithm, finding));
-    if line.len() > LINE_LIMIT || !line.bytes().all(|b| b == b'\t' || (32..127).contains(&b)) {
-        return bad("unrecognized", Finding::Malformed);
-    }
-    let first = line.split(is_blank).next().unwrap_or("");
-    let (options, key) = if known_type(first).is_some() || certificate_type(first) {
-        (None, line)
-    } else {
-        match split_options(line) {
-            Some((options, key)) => (Some(options), key),
-            None => return bad("unrecognized", Finding::Malformed),
-        }
-    };
-    let mut fields = key.split(is_blank).filter(|f| !f.is_empty());
+/// Parse "keytype base64 [comment]". The comment may hold any text.
+pub(crate) fn parse_key(text: &str) -> Result<KeyText<'_>, (&'static str, Finding)> {
+    let mut fields = text.split(is_blank).filter(|f| !f.is_empty());
     let kind = fields.next().unwrap_or("");
     let Some((name, label)) = known_type(kind) else {
-        return bad(
+        return Err((
             "unrecognized",
             if certificate_type(kind) {
                 Finding::UnsupportedType
             } else {
                 Finding::Malformed
             },
-        );
+        ));
     };
     let blob = fields.next().unwrap_or("");
     // Transport framing only; OpenSSH owns all actual key decoding.
@@ -380,18 +400,31 @@ fn parse_line(number: usize, line: &str) -> Result<Candidate<'_>, Entry> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
     {
-        return bad(name, Finding::Malformed);
+        return Err((name, Finding::Malformed));
     }
-    let options = match options.map(parse_options) {
+    Ok(KeyText { name, label, blob })
+}
+
+fn parse_line(number: usize, line: &str) -> Result<Candidate<'_>, Entry> {
+    let bad = |(algorithm, finding)| Entry::unusable(number, algorithm, finding);
+    let first = line.split(is_blank).next().unwrap_or("");
+    let (options, key) = if known_type(first).is_some() || certificate_type(first) {
+        (None, line)
+    } else {
+        let (options, key) =
+            split_options(line).ok_or_else(|| bad(("unrecognized", Finding::Malformed)))?;
+        (Some(options), key)
+    };
+    let key = parse_key(key).map_err(bad)?;
+    let options = match options {
         None => Options::default(),
-        Some(Some(options)) => options,
-        Some(None) => return bad(name, Finding::UnusableOptions),
+        Some(text) => {
+            parse_options(text).ok_or_else(|| bad((key.name, Finding::UnusableOptions)))?
+        }
     };
     Ok(Candidate {
         line: number,
-        name,
-        label,
-        blob,
+        key,
         options,
     })
 }
@@ -451,65 +484,86 @@ fn parse_output(text: &str, count: usize) -> Result<Vec<Option<Observed<'_>>>, E
     Ok(out)
 }
 
-/// Review bounded text at a caller-supplied Unix time.
-pub fn review(input: &str, now: i64) -> Result<Report, Error> {
+/// Numbered lines that hold an entry, without blanks and comments.
+pub(crate) fn entry_lines(input: &str) -> Result<Vec<(usize, &str)>, Error> {
     if input.contains("PRIVATE KEY-----") {
         return Err(Error::PrivateKey);
     }
-    let mut parsed = Vec::new();
-    for (i, line) in input.lines().enumerate() {
-        let line = line.trim_start_matches(is_blank);
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        if parsed.len() == ENTRY_LIMIT {
-            return Err(Error::TooManyEntries);
-        }
-        parsed.push(parse_line(i + 1, line));
+    let lines: Vec<_> = input
+        .lines()
+        .enumerate()
+        .map(|(i, line)| (i + 1, line.trim_start_matches(is_blank)))
+        .filter(|(_, line)| !line.is_empty() && !line.starts_with('#'))
+        .take(ENTRY_LIMIT + 1)
+        .collect();
+    if lines.len() > ENTRY_LIMIT {
+        return Err(Error::TooManyEntries);
     }
-    if parsed.is_empty() {
-        return Ok(Report {
-            entries: Vec::new(),
-        });
+    Ok(lines)
+}
+
+pub(crate) struct Decoded {
+    pub bits: u32,
+    pub fingerprint: String,
+}
+
+/// Decode every key in one bounded OpenSSH call. None means OpenSSH refused it.
+pub(crate) fn decode(keys: &[Option<KeyText<'_>>]) -> Result<Vec<Option<Decoded>>, Error> {
+    if keys.is_empty() {
+        return Ok(Vec::new());
     }
     let mut batch = String::from(SENTINEL);
-    for (i, item) in parsed.iter().enumerate() {
-        if let Ok(c) = item {
-            batch.push_str(&format!("{} {} L{}\n", c.name, c.blob, i + 1));
+    for (i, key) in keys.iter().enumerate() {
+        if let Some(key) = key {
+            batch.push_str(&format!("{} {} L{}\n", key.name, key.blob, i + 1));
         }
     }
     let text = credential::keygen("-l", &batch).map_err(|e| match e {
         credential::InspectError::UnexpectedOutput => Error::UnexpectedOutput,
         _ => Error::Unavailable,
     })?;
-    let observed = parse_output(&text, parsed.len())?;
+    let observed = parse_output(&text, keys.len())?;
+    keys.iter()
+        .zip(&observed[1..])
+        .map(|(key, observed)| match (key, observed) {
+            (_, None) => Ok(None),
+            (Some(key), Some(o)) if key.label == o.label => Ok(Some(Decoded {
+                bits: o.bits,
+                fingerprint: o.fingerprint.to_owned(),
+            })),
+            _ => Err(Error::UnexpectedOutput),
+        })
+        .collect()
+}
+
+/// Review bounded text at a caller-supplied Unix time.
+pub fn review(input: &str, now: i64) -> Result<Report, Error> {
+    let parsed: Vec<_> = entry_lines(input)?
+        .into_iter()
+        .map(|(number, line)| parse_line(number, line))
+        .collect();
+    let keys: Vec<_> = parsed
+        .iter()
+        .map(|p| p.as_ref().ok().map(|c| c.key))
+        .collect();
     let mut seen = std::collections::BTreeSet::new();
-    let mut entries = Vec::with_capacity(parsed.len());
-    for (item, observed) in parsed.into_iter().zip(&observed[1..]) {
-        entries.push(match (item, observed) {
-            (Err(entry), None) => entry,
-            (Err(_), Some(_)) => return Err(Error::UnexpectedOutput),
-            (Ok(c), None) => Entry::unusable(c.line, c.name, Finding::RejectedByOpenssh),
-            (Ok(c), Some(o)) => {
-                if o.label != c.label {
-                    return Err(Error::UnexpectedOutput);
-                }
-                classify(&c, o.bits, !seen.insert(o.fingerprint), now)
-            }
-        });
-    }
+    let entries = parsed
+        .into_iter()
+        .zip(decode(&keys)?)
+        .map(|(item, decoded)| match (item, decoded) {
+            (Err(entry), _) => entry,
+            (Ok(c), None) => Entry::unusable(c.line, c.key.name, Finding::RejectedByOpenssh),
+            (Ok(c), Some(d)) => classify(&c, d.bits, !seen.insert(d.fingerprint), now),
+        })
+        .collect();
     Ok(Report { entries })
 }
 
 fn classify(c: &Candidate<'_>, bits: u32, duplicate: bool, now: i64) -> Entry {
-    let hardware_backed = c.name.starts_with("sk-");
+    let hardware_backed = c.key.hardware_backed();
     let mut findings = Vec::new();
     let mut advisories = Vec::new();
-    if c.label == "DSA" || (c.label == "RSA" && bits < 2048) {
-        findings.push(Finding::WeakKey);
-    } else if c.label == "RSA" && bits < 3072 {
-        advisories.push(Advisory::RsaBelow3072);
-    }
+    c.key.strength(bits, &mut findings, &mut advisories);
     if c.options.unverified {
         findings.push(Finding::OptionUnverified);
     }
@@ -531,7 +585,7 @@ fn classify(c: &Candidate<'_>, bits: u32, duplicate: bool, now: i64) -> Entry {
     }
     Entry {
         line: c.line,
-        algorithm: c.name,
+        algorithm: c.key.name,
         bits: Some(bits),
         hardware_backed,
         findings,
@@ -695,7 +749,7 @@ mod tests {
     fn quoted_blanks_do_not_end_options() {
         let line = r#"command="ls -l \" x",restrict 	ssh-ed25519 AAAA note"#;
         let c = parse_line(7, line).ok().unwrap();
-        assert_eq!((c.line, c.name, c.blob), (7, "ssh-ed25519", "AAAA"));
+        assert_eq!((c.line, c.key.name, c.key.blob), (7, "ssh-ed25519", "AAAA"));
         assert!(c.options.limited);
     }
     #[test]
@@ -716,10 +770,11 @@ mod tests {
                 Finding::UnsupportedType,
             ),
             (
-                "ssh-ed25519 AAAA caf\u{e9}",
-                "unrecognized",
-                Finding::Malformed,
+                "caf\u{e9} ssh-ed25519 AAAA",
+                "ssh-ed25519",
+                Finding::UnusableOptions,
             ),
+            ("ssh-ed25519 AA\u{e9}A", "ssh-ed25519", Finding::Malformed),
         ] {
             let entry = parse_line(1, line).err().unwrap();
             assert_eq!(
@@ -727,8 +782,16 @@ mod tests {
                 (algorithm, &[finding][..])
             );
         }
-        let long = format!("ssh-ed25519 {}", "A".repeat(LINE_LIMIT));
-        assert!(parse_line(1, &long).is_err());
+    }
+    #[test]
+    fn long_and_non_english_text_does_not_hide_a_key() {
+        for line in [
+            "ssh-ed25519 AAAA Jos\u{e9}@laptop".to_owned(),
+            format!("ssh-ed25519 AAAA {}", "a".repeat(30_000)),
+            format!("command=\"{}\u{e9}\" ssh-ed25519 AAAA", "a".repeat(9_000)),
+        ] {
+            assert_eq!(parse_line(1, &line).ok().unwrap().key.blob, "AAAA");
+        }
     }
     #[test]
     fn inspector_output_is_strict() {

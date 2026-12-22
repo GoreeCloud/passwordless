@@ -5,6 +5,7 @@ pub mod authority;
 pub mod credential;
 pub mod fresh;
 pub mod freshguard;
+pub mod knownhosts;
 pub mod ledger;
 pub mod local;
 pub mod policy;

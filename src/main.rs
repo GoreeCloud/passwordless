@@ -4,8 +4,8 @@ use gc_passwordless::{
     recoveryapprove, recoveryseal, recoverytoken, signer,
 };
 use gc_passwordless::{
-    assess, bounded_input, credential, local, migration_status, policy, proof, radar, registry,
-    ssh_profile, trust, CHECKS,
+    assess, bounded_input, credential, knownhosts, local, migration_status, policy, proof, radar,
+    registry, ssh_profile, trust, CHECKS,
 };
 use std::{env, fs, io, process::ExitCode};
 
@@ -17,6 +17,7 @@ const COMMANDS: &[&str] = &[
     "capabilities",
     "audit ssh-config",
     "radar authorized-keys",
+    "radar known-hosts",
     "migrate --dry-run",
     "policy default",
     "policy check",
@@ -93,7 +94,7 @@ fn help() {
         println!("  {command}");
     }
     println!("\nAudit and migration read an untrusted normalized sshd -T transcript from stdin.");
-    println!("Radar reads one authorized_keys file from stdin and reports line numbers and fixed labels only.");
+    println!("Radar reads one authorized_keys or known_hosts file from stdin and reports line numbers and fixed labels only.");
     println!("Policy check and public credential inspection also read explicit stdin.");
     println!("Owner-local writes require explicit stores. No host changes, production credential issuance, authentication or authorization. Signer fixture creates disposable CA certificates only.");
 }
@@ -261,7 +262,7 @@ fn radar_error(e: radar::Error, json: bool) -> u8 {
     }
     2
 }
-fn radar_output(report: &radar::Report, json: bool) {
+fn radar_output(report: &radar::Report, source: &'static str, json: bool) {
     let flagged = report
         .entries
         .iter()
@@ -315,7 +316,7 @@ fn radar_output(report: &radar::Report, json: bool) {
         })
         .collect();
     println!(
-        r#"{{"schema":1,"source":"untrusted_stdin_authorized_keys","status":"{}","entries":{},"entries_with_findings":{flagged},"hardware_backed_entries":{hardware},"clock_verified":false,"trusted":false,"authorized":false,"host_mutation":false,"results":[{}]}}"#,
+        r#"{{"schema":1,"source":"{source}","status":"{}","entries":{},"entries_with_findings":{flagged},"hardware_backed_entries":{hardware},"clock_verified":false,"trusted":false,"authorized":false,"host_mutation":false,"results":[{}]}}"#,
         report.status(),
         report.entries.len(),
         results.join(",")
@@ -1564,7 +1565,13 @@ fn run() -> Result<(), u8> {
                 .and_then(|d| i64::try_from(d.as_secs()).ok())
                 .ok_or_else(|| radar_error(radar::Error::Unavailable, json))?;
             let report = radar::review(&input, now).map_err(|e| radar_error(e, json))?;
-            radar_output(&report, json);
+            radar_output(&report, "untrusted_stdin_authorized_keys", json);
+        }
+        ["radar", "known-hosts"] => {
+            let input = bounded_input(io::stdin().lock())
+                .map_err(|_| radar_error(radar::Error::HostInput, json))?;
+            let report = knownhosts::review(&input).map_err(|e| radar_error(e, json))?;
+            radar_output(&report, "untrusted_stdin_known_hosts", json);
         }
         ["audit", "ssh-config"] | ["migrate", "--dry-run"] => {
             let migration = parts[0] == "migrate";
