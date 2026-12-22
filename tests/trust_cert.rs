@@ -4101,3 +4101,40 @@ fn forward_check_matches_retained_plan_and_distinguishes_obstruction() {
     assert_eq!(fs::read_to_string(&ledger).unwrap(), ledger_bytes);
     assert!(!am.exists() && !lm.exists());
 }
+
+#[test]
+fn p256_device_cannot_request_a_certificate_challenge() {
+    let (trust, keys, _, _) = empty_setup();
+    let reg = Temp::new();
+    let p = keys.0.join("p256");
+    assert!(Command::new("/usr/bin/ssh-keygen")
+        .args(["-q", "-t", "ecdsa", "-b", "256", "-N", "", "-f"])
+        .arg(&p)
+        .status()
+        .unwrap()
+        .success());
+    let id = flow_enroll(&reg, &p);
+    let s = "a".repeat(64);
+    let (c, o) = cli(
+        &[
+            "--json",
+            "certflow",
+            "issue",
+            reg.path(),
+            trust.path(),
+            &id,
+            &s,
+            "fixture",
+            "60",
+        ],
+        b"",
+    );
+    assert_eq!(c, 2, "{o}");
+    assert!(
+        o.contains("device_key_type_not_supported_for_certificates"),
+        "{o}"
+    );
+    // The refusal leaves no challenge and no lock behind.
+    let (c, o) = cli(&["--json", "device", "status", reg.path(), &id], b"");
+    assert!(c == 0 && o.contains("false"), "{o}");
+}

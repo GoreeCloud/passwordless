@@ -591,3 +591,27 @@ fn receipt_policy_interruption_and_revision_change() {
     assert!(o.contains("recovery_receipt_refused") && !o.contains("\"digest\""));
     assert_eq!(fs::read(&marker).unwrap(), b"test marker");
 }
+
+#[test]
+fn p256_signature_matches_only_its_own_tuple() {
+    let d = Fixture::new();
+    let make = |name: &str| {
+        let p = d.0.join(name);
+        assert!(Command::new("/usr/bin/ssh-keygen")
+            .args(["-q", "-t", "ecdsa", "-b", "256", "-N", "", "-f"])
+            .arg(&p)
+            .status()
+            .unwrap()
+            .success());
+        p
+    };
+    let (key, other) = (make("p256"), make("p256-other"));
+    let c = "a".repeat(64);
+    let sig = sign(&key, gc_passwordless::proof::NAMESPACE, &c);
+    let check = |input: String| cli(&["proof", "verify"], input.as_bytes()).0;
+    assert_eq!(check(envelope(&c, &key, &sig)), 0);
+    assert_eq!(check(envelope(&"b".repeat(64), &key, &sig)), 2);
+    assert_eq!(check(envelope(&c, &other, &sig)), 2);
+    let wrong = sign(&key, "other-namespace", &c);
+    assert_eq!(check(envelope(&c, &key, &wrong)), 2);
+}

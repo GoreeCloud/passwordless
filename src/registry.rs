@@ -21,15 +21,6 @@ pub const NAMESPACE: &str = "goreecloud-passwordless-nonce-v1";
 fn message(id: &str, session: &str, nonce: &str) -> String {
     format!("device={id}\nsession={session}\nnonce={nonce}\n")
 }
-// Ed25519 SSH public blob is 51 bytes, hence exactly 68 unpadded Base64 chars.
-// OpenSSH validates the actual wire format; this only rejects alternate framing.
-fn canonical_ed25519(s: &str) -> bool {
-    s.strip_prefix("ssh-ed25519 ").is_some_and(|b| {
-        b.len() == 68
-            && b.bytes()
-                .all(|x| x.is_ascii_alphanumeric() || matches!(x, b'+' | b'/'))
-    })
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
@@ -37,6 +28,7 @@ pub enum Error {
     Store,
     Busy,
     Limit,
+    KeyType,
     Duplicate,
     Missing,
     Revoked,
@@ -52,6 +44,7 @@ impl Error {
             Self::Store => "registry_rejected_or_indeterminate",
             Self::Busy => "registry_busy_or_interrupted",
             Self::Limit => "registry_capacity_reached",
+            Self::KeyType => "device_key_type_not_supported_for_certificates",
             Self::Duplicate => "device_key_already_registered",
             Self::Missing => "device_not_found",
             Self::Revoked => "device_revoked",
@@ -77,9 +70,8 @@ fn name(id: &str) -> Result<String, Error> {
     Ok(format!("{PREFIX}{id}{SUFFIX}"))
 }
 fn key(input: &str) -> Result<String, Error> {
-    let (algorithm, _, canonical) =
-        credential::normalize(input, Kind::Key).map_err(|_| Error::Input)?;
-    if algorithm != "ssh-ed25519" || !canonical_ed25519(canonical.trim_end()) {
+    let (_, _, canonical) = credential::normalize(input, Kind::Key).map_err(|_| Error::Input)?;
+    if !credential::canonical_device_key(canonical.trim_end()) {
         return Err(Error::Input);
     }
     credential::inspect(&canonical, Kind::Key).map_err(|_| Error::Input)?;
@@ -169,8 +161,8 @@ impl Record {
             .next()
             .and_then(|s| s.strip_prefix("key="))
             .ok_or(Error::Store)?;
-        let (alg, _, canon) = credential::normalize(raw, Kind::Key).map_err(|_| Error::Store)?;
-        if alg != "ssh-ed25519" || canon.trim_end() != raw || !canonical_ed25519(raw) {
+        let (_, _, canon) = credential::normalize(raw, Kind::Key).map_err(|_| Error::Store)?;
+        if canon.trim_end() != raw || !credential::canonical_device_key(raw) {
             return Err(Error::Store);
         }
         let revoked = match l.next() {
@@ -446,6 +438,11 @@ fn issue_inner(
         let mut r = load(s, id)?;
         if r.revoked {
             return Err(Error::Revoked);
+        }
+        // The certificate profile is Ed25519 only, so never issue a certificate
+        // challenge that no signature could answer.
+        if trust.is_some() && r.key.split(' ').next() != Some(credential::ED25519) {
+            return Err(Error::KeyType);
         }
         let (boot, issued) = clock()?;
         let nonce = local::random_hex().map_err(store)?;

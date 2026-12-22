@@ -51,6 +51,38 @@ const TYPES: &[(&str, &str)] = &[
         "ECDSA-SK-CERT",
     ),
 ];
+pub(crate) const ED25519: &str = "ssh-ed25519";
+// The key type held by TPM 2.0 chips and most platform key stores.
+pub(crate) const P256: &str = "ecdsa-sha2-nistp256";
+/// True for the one accepted spelling of a device public key. Base64 can spell
+/// the same bytes several ways, which would let one key be enrolled twice.
+/// OpenSSH still validates the key itself.
+pub(crate) fn canonical_device_key(line: &str) -> bool {
+    let Some((name, blob)) = line.split_once(' ') else {
+        return false;
+    };
+    let alphabet = |s: &str| {
+        s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/'))
+    };
+    match name {
+        // 51 wire bytes: 68 characters without padding.
+        ED25519 => blob.len() == 68 && alphabet(blob),
+        // 104 wire bytes: a fixed 39-byte header, then an uncompressed point
+        // starting with 0x04. The last character before the single pad must
+        // leave its two unused bits zero.
+        P256 => blob
+            .strip_prefix("AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBB")
+            .and_then(|rest| rest.strip_suffix('='))
+            .is_some_and(|rest| {
+                rest.len() == 86
+                    && alphabet(rest)
+                    && matches!(rest.as_bytes()[0], b'A'..=b'P')
+                    && b"AEIMQUYcgkosw048".contains(&rest.as_bytes()[85])
+            }),
+        _ => false,
+    }
+}
 pub(crate) fn normalize(
     input: &str,
     kind: Kind,
@@ -158,6 +190,30 @@ pub fn inspect(input: &str, kind: Kind) -> Result<Inspection, InspectError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn device_keys_have_one_spelling() {
+        let ed = format!("ssh-ed25519 {}", "A".repeat(68));
+        assert!(canonical_device_key(&ed));
+        assert!(!canonical_device_key(&format!("{ed}=")));
+        let header = "AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBB";
+        let key = |first: char, last: char, end: &str| {
+            format!("{P256} {header}{first}{}{last}{end}", "a".repeat(84))
+        };
+        assert!(canonical_device_key(&key('A', 'A', "=")));
+        assert!(canonical_device_key(&key('P', '8', "=")));
+        for bad in [
+            key('Q', 'A', "="), // not an uncompressed point
+            key('A', 'B', "="), // unused bits set
+            key('A', 'A', ""),
+            key('A', 'A', "=="),
+            key('A', '=', "="),
+            key('A', 'A', "= "),
+            key('A', 'A', "=").replace("nistp256 ", "nistp384 "),
+            key('A', 'A', "=").replacen(' ', "", 1),
+        ] {
+            assert!(!canonical_device_key(&bad), "{bad}");
+        }
+    }
     #[test]
     fn private_pem_rejected() {
         assert_eq!(
