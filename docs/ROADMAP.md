@@ -1,6 +1,6 @@
 # Roadmap
 
-All milestones are planned and open; no runtime implementation or delivery dates.
+All milestones are open. A development subset of GC-PW-001 to GC-PW-003 is implemented and tested in isolated fixtures; see [Features](FEATURES.md). Nothing is released, installed or used for production access, and there are no delivery dates.
 
 | Ref | Milestone | Gate |
 |---|---|---|

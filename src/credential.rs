@@ -87,13 +87,8 @@ pub(crate) fn normalize(
     }
     Ok((name, label, format!("{name} {blob}\n")))
 }
-pub fn inspect(input: &str, kind: Kind) -> Result<Inspection, InspectError> {
-    let (algorithm, label, normalized) = normalize(input, kind)?;
-    let flag = if kind == Kind::Certificate {
-        "-L"
-    } else {
-        "-l"
-    };
+// Fixed trusted path, cleared environment, bounded time and output, no shell.
+pub(crate) fn keygen(flag: &'static str, input: &str) -> Result<String, InspectError> {
     let mut child = Command::new("/usr/bin/timeout")
         .args([
             "--kill-after=1s",
@@ -114,7 +109,7 @@ pub fn inspect(input: &str, kind: Kind) -> Result<Inspection, InspectError> {
         .stdin
         .take()
         .ok_or(InspectError::Unavailable)?
-        .write_all(normalized.as_bytes());
+        .write_all(input.as_bytes());
     let mut bytes = Vec::new();
     let read = child
         .stdout
@@ -129,7 +124,16 @@ pub fn inspect(input: &str, kind: Kind) -> Result<Inspection, InspectError> {
     if read.is_err() || write.is_err() || !status.success() {
         return Err(InspectError::Rejected);
     }
-    let text = std::str::from_utf8(&bytes).map_err(|_| InspectError::UnexpectedOutput)?;
+    String::from_utf8(bytes).map_err(|_| InspectError::UnexpectedOutput)
+}
+pub fn inspect(input: &str, kind: Kind) -> Result<Inspection, InspectError> {
+    let (algorithm, label, normalized) = normalize(input, kind)?;
+    let flag = if kind == Kind::Certificate {
+        "-L"
+    } else {
+        "-l"
+    };
+    let text = keygen(flag, &normalized)?;
     let valid = match kind {
         Kind::Key => text.lines().count() == 1 && text.trim_end().ends_with(&format!("({label})")),
         Kind::Certificate => {
