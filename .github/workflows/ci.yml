@@ -28,5 +28,20 @@ jobs:
       - run: cargo +1.85.0 build --locked --release
       - run: python3 tests/ssh_fixture.py target/release/gc-passwordless
       - run: python3 tests/radar_fixture.py target/release/gc-passwordless
+      - run: python3 tests/known_hosts_fixture.py target/release/gc-passwordless
       - run: python3 tests/json_contract.py target/release/gc-passwordless
       - run: python3 tests/external_signer_fixture.py target/release/gc-passwordless
+  openssh-next:
+    name: OpenSSH 10 comparison (amd64)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.85.0 --profile minimal
+      - run: cargo +1.85.0 build --locked --release
+      # debian:trixie-slim, December 18, 2026. Packages come from its live archive.
+      - run: >-
+          docker run --rm -v "$PWD:/work:ro"
+          debian@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
+          sh /work/tests/openssh_next.sh /work /work/target/release/gc-passwordless

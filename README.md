@@ -73,7 +73,7 @@ See [ForwardPlan](docs/FORWARD-PLAN.md) for read-only, exact target-record recov
 
 See [ForwardCheck](docs/FORWARD-CHECK.md) for read-only comparison with independently retained proposed postconditions.
 
-See [CredentialRadar](docs/CREDENTIAL-RADAR.md) for a read-only review of weak, expired, duplicate and unrestricted `authorized_keys` entries.
+See [CredentialRadar](docs/CREDENTIAL-RADAR.md) for a read-only review of weak, expired, duplicate and unrestricted `authorized_keys` entries, and of the servers trusted in `known_hosts`.
 
 See the [threat model](docs/THREAT-MODEL.md) for what each command protects, what it does not, and the open risks.
 
