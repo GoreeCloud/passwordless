@@ -330,14 +330,28 @@ fn freshguard_revision(s: &str, json: bool) -> Result<u64, u8> {
     }
     Ok(n)
 }
+// Fixed labels only; never interpolate rejected input or OS error text.
+fn cli_refusal(json: bool, status: &'static str, message: &'static str) -> u8 {
+    if json {
+        println!(r#"{{"schema":1,"status":"{status}","authorized":false}}"#);
+    } else {
+        eprintln!("{message}");
+    }
+    2
+}
 fn run() -> Result<(), u8> {
-    let mut args: Vec<String> = env::args_os()
-        .skip(1)
+    let raw: Vec<_> = env::args_os().skip(1).collect();
+    let json_requested = raw.first().is_some_and(|a| a == "--json");
+    let mut args: Vec<String> = raw
+        .into_iter()
         .map(|arg| arg.into_string())
         .collect::<Result<_, _>>()
         .map_err(|_| {
-            eprintln!("Invalid argument encoding. See --help.");
-            2
+            cli_refusal(
+                json_requested,
+                "invalid_argument_encoding",
+                "Invalid argument encoding. See --help.",
+            )
         })?;
     if args.is_empty() || args == ["--help"] {
         help();
@@ -1325,8 +1339,7 @@ fn run() -> Result<(), u8> {
         }
         ["device", "enroll", dir] => {
             let input = bounded_input(io::stdin().lock()).map_err(|_| {
-                eprintln!("Registry input rejected.");
-                2
+                cli_refusal(json, "invalid_bounded_input", "Registry input rejected.")
             })?;
             let id = registry::enroll(std::path::Path::new(dir), &input)
                 .map_err(|e| registry_error(e, json))?;
@@ -1373,8 +1386,7 @@ fn run() -> Result<(), u8> {
         }
         ["nonce", "verify", dir, id, session] => {
             let input = bounded_input(io::stdin().lock()).map_err(|_| {
-                eprintln!("Signature input rejected.");
-                2
+                cli_refusal(json, "invalid_bounded_input", "Signature input rejected.")
             })?;
             registry::verify(std::path::Path::new(dir), id, session, &input)
                 .map_err(|e| registry_error(e, json))?;
@@ -1391,8 +1403,7 @@ fn run() -> Result<(), u8> {
             let path = std::path::Path::new(dir);
             let result = if save {
                 let input = bounded_input(io::stdin().lock()).map_err(|_| {
-                    eprintln!("Policy input rejected.");
-                    2
+                    cli_refusal(json, "invalid_bounded_input", "Policy input rejected.")
                 })?;
                 local::save(path, &input)
             } else {
@@ -1429,8 +1440,7 @@ fn run() -> Result<(), u8> {
         }
         ["proof", "challenge"] => {
             let token = local::random_hex().map_err(|_| {
-                eprintln!("Challenge unavailable.");
-                2
+                cli_refusal(json, "challenge_unavailable", "Challenge unavailable.")
             })?;
             if json {
                 println!(
@@ -1442,10 +1452,8 @@ fn run() -> Result<(), u8> {
             }
         }
         ["proof", "verify"] => {
-            let input = bounded_input(io::stdin().lock()).map_err(|_| {
-                eprintln!("Proof input rejected.");
-                2
-            })?;
+            let input = bounded_input(io::stdin().lock())
+                .map_err(|_| cli_refusal(json, "invalid_bounded_input", "Proof input rejected."))?;
             match proof::verify(&input) {
                 Ok(()) => {
                     if json {
@@ -1480,8 +1488,11 @@ fn run() -> Result<(), u8> {
         }
         ["policy", "check"] => {
             let input = bounded_input(io::stdin().lock()).map_err(|_| {
-                eprintln!("Input rejected: expected bounded UTF-8 policy.");
-                2
+                cli_refusal(
+                    json,
+                    "invalid_bounded_input",
+                    "Input rejected: expected bounded UTF-8 policy.",
+                )
             })?;
             match policy::validate(&input) {
                 Ok(p) => {
@@ -1509,8 +1520,11 @@ fn run() -> Result<(), u8> {
         }
         ["device", "inspect"] | ["cert", "inspect"] => {
             let input = bounded_input(io::stdin().lock()).map_err(|_| {
-                eprintln!("Input rejected: expected bounded public credential.");
-                2
+                cli_refusal(
+                    json,
+                    "invalid_bounded_input",
+                    "Input rejected: expected bounded public credential.",
+                )
             })?;
             let kind = if parts[0] == "cert" {
                 credential::Kind::Certificate
@@ -1555,8 +1569,11 @@ fn run() -> Result<(), u8> {
         ["audit", "ssh-config"] | ["migrate", "--dry-run"] => {
             let migration = parts[0] == "migrate";
             let input = bounded_input(io::stdin().lock()).map_err(|_| {
-                eprintln!("Input rejected: expected bounded UTF-8 transcript (64 KiB maximum).");
-                2
+                cli_refusal(
+                    json,
+                    "invalid_bounded_input",
+                    "Input rejected: expected bounded UTF-8 transcript (64 KiB maximum).",
+                )
             })?;
             let assessment = assess(&input);
             let status = if migration {
