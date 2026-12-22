@@ -73,6 +73,8 @@ See [ForwardPlan](docs/FORWARD-PLAN.md) for read-only, exact target-record recov
 
 See [ForwardCheck](docs/FORWARD-CHECK.md) for read-only comparison with independently retained proposed postconditions.
 
+See [CredentialRadar](docs/CREDENTIAL-RADAR.md) for a read-only review of weak, expired, duplicate and unrestricted `authorized_keys` entries.
+
 ### Discover commands
 
 Use `gc-passwordless --help` or `gc-passwordless capabilities` for the full line-oriented command inventory. For integrations use `gc-passwordless --json capabilities`; do not parse human output. Unknown commands or argument combinations in JSON mode return schema 1, status `invalid_command_or_arguments`, `authorized=false` and exit 2. This is development-only discovery, not proof that any operation is authorized.

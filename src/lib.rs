@@ -10,6 +10,7 @@ pub mod local;
 pub mod policy;
 pub mod policyvault;
 pub mod proof;
+pub mod radar;
 pub mod recovery;
 pub mod recoveryanchor;
 pub mod recoveryapprove;

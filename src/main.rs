@@ -4,7 +4,7 @@ use gc_passwordless::{
     recoveryapprove, recoveryseal, recoverytoken, signer,
 };
 use gc_passwordless::{
-    assess, bounded_input, credential, local, migration_status, policy, proof, registry,
+    assess, bounded_input, credential, local, migration_status, policy, proof, radar, registry,
     ssh_profile, trust, CHECKS,
 };
 use std::{env, fs, io, process::ExitCode};
@@ -16,6 +16,7 @@ const COMMANDS: &[&str] = &[
     "doctor",
     "capabilities",
     "audit ssh-config",
+    "radar authorized-keys",
     "migrate --dry-run",
     "policy default",
     "policy check",
@@ -92,6 +93,7 @@ fn help() {
         println!("  {command}");
     }
     println!("\nAudit and migration read an untrusted normalized sshd -T transcript from stdin.");
+    println!("Radar reads one authorized_keys file from stdin and reports line numbers and fixed labels only.");
     println!("Policy check and public credential inspection also read explicit stdin.");
     println!("Owner-local writes require explicit stores. No host changes, production credential issuance, authentication or authorization. Signer fixture creates disposable CA certificates only.");
 }
@@ -247,6 +249,77 @@ fn anchor_state(r: Result<anchorvault::State, freshguard::Error>, json: bool) ->
         println!("{}\n{}\n{}\n{}", r.receipt, r.context, r.pin, r.revision);
     }
     Ok(())
+}
+fn radar_error(e: radar::Error, json: bool) -> u8 {
+    if json {
+        println!(
+            r#"{{"schema":1,"status":"{}","trusted":false,"authorized":false}}"#,
+            e.label()
+        );
+    } else {
+        eprintln!("CredentialRadar refused: {}", e.label());
+    }
+    2
+}
+fn radar_output(report: &radar::Report, json: bool) {
+    let flagged = report
+        .entries
+        .iter()
+        .filter(|e| !e.findings.is_empty())
+        .count();
+    let hardware = report.entries.iter().filter(|e| e.hardware_backed).count();
+    if !json {
+        println!(
+            "CredentialRadar: {} ({} entries, {flagged} with findings; untrusted input, unverified clock, no authorization)",
+            report.status(),
+            report.entries.len()
+        );
+        for e in &report.entries {
+            let bits = e.bits.map_or(String::new(), |b| format!(", {b} bits"));
+            let format = if e.hardware_backed {
+                ", security-key format"
+            } else {
+                ""
+            };
+            println!("line {}: {}{bits}{format}", e.line, e.algorithm);
+            for f in &e.findings {
+                println!("  review: {}", f.label());
+            }
+            for a in &e.advisories {
+                println!("  advisory: {}", a.label());
+            }
+        }
+        return;
+    }
+    // Every interpolated value is a number or a fixed label.
+    let list = |labels: Vec<&'static str>| -> String {
+        labels
+            .iter()
+            .map(|l| format!("\"{l}\""))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let results: Vec<String> = report
+        .entries
+        .iter()
+        .map(|e| {
+            format!(
+                r#"{{"line":{},"algorithm":"{}","bits":{},"hardware_backed":{},"findings":[{}],"advisories":[{}]}}"#,
+                e.line,
+                e.algorithm,
+                e.bits.map_or("null".to_owned(), |b| b.to_string()),
+                e.hardware_backed,
+                list(e.findings.iter().map(|f| f.label()).collect()),
+                list(e.advisories.iter().map(|a| a.label()).collect())
+            )
+        })
+        .collect();
+    println!(
+        r#"{{"schema":1,"source":"untrusted_stdin_authorized_keys","status":"{}","entries":{},"entries_with_findings":{flagged},"hardware_backed_entries":{hardware},"clock_verified":false,"trusted":false,"authorized":false,"host_mutation":false,"results":[{}]}}"#,
+        report.status(),
+        report.entries.len(),
+        results.join(",")
+    );
 }
 fn freshguard_revision(s: &str, json: bool) -> Result<u64, u8> {
     let n = s
@@ -1467,6 +1540,17 @@ fn run() -> Result<(), u8> {
                     return Err(2);
                 }
             }
+        }
+        ["radar", "authorized-keys"] => {
+            let input = bounded_input(io::stdin().lock())
+                .map_err(|_| radar_error(radar::Error::Input, json))?;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()
+                .and_then(|d| i64::try_from(d.as_secs()).ok())
+                .ok_or_else(|| radar_error(radar::Error::Unavailable, json))?;
+            let report = radar::review(&input, now).map_err(|e| radar_error(e, json))?;
+            radar_output(&report, json);
         }
         ["audit", "ssh-config"] | ["migrate", "--dry-run"] => {
             let migration = parts[0] == "migrate";
