@@ -92,7 +92,7 @@ fn command_discovery_inventory_consistent() {
         .split(',')
         .map(|s| s.strip_prefix('"').unwrap().strip_suffix('"').unwrap())
         .collect();
-    assert_eq!(commands.len(), 73);
+    assert_eq!(commands.len(), 74);
     assert!(commands.contains(&"radar authorized-keys"));
     assert!(
         commands.contains(&"ledger continuity DIR AUTH SNAP AUTHORITY_ID PRIOR_HEAD CURRENT_HEAD")

@@ -4,8 +4,8 @@ use gc_passwordless::{
     recoveryapprove, recoveryseal, recoverytoken, signer,
 };
 use gc_passwordless::{
-    assess, bounded_input, credential, knownhosts, local, migration_status, policy, proof, radar,
-    registry, ssh_profile, trust, CHECKS,
+    assess, bounded_input, credential, keycompare, knownhosts, local, migration_status, policy,
+    proof, radar, registry, ssh_profile, trust, CHECKS,
 };
 use std::{env, fs, io, process::ExitCode};
 
@@ -18,6 +18,7 @@ const COMMANDS: &[&str] = &[
     "audit ssh-config",
     "radar authorized-keys",
     "radar known-hosts",
+    "radar compare-keys",
     "migrate --dry-run",
     "policy default",
     "policy check",
@@ -95,6 +96,7 @@ fn help() {
     }
     println!("\nAudit and migration read an untrusted normalized sshd -T transcript from stdin.");
     println!("Radar reads one authorized_keys or known_hosts file from stdin and reports line numbers and fixed labels only.");
+    println!("To compare servers: tail -n +1 FILE FILE | gc-passwordless radar compare-keys");
     println!("Policy check and public credential inspection also read explicit stdin.");
     println!("Owner-local writes require explicit stores. No host changes, production credential issuance, authentication or authorization. Signer fixture creates disposable CA certificates only.");
 }
@@ -319,6 +321,85 @@ fn radar_output(report: &radar::Report, source: &'static str, json: bool) {
         r#"{{"schema":1,"source":"{source}","status":"{}","entries":{},"entries_with_findings":{flagged},"hardware_backed_entries":{hardware},"clock_verified":false,"trusted":false,"authorized":false,"host_mutation":false,"results":[{}]}}"#,
         report.status(),
         report.entries.len(),
+        results.join(",")
+    );
+}
+fn comparison_output(c: &keycompare::Comparison, json: bool) {
+    let labels = |findings: &[radar::Finding]| -> Vec<&'static str> {
+        findings.iter().map(|f| f.label()).collect()
+    };
+    if !json {
+        println!(
+            "CredentialRadar: {} ({} files, {} entries, {} distinct keys, {} in several files; untrusted input, no authorization)",
+            c.status(), c.files, c.entries, c.distinct, c.shared.len()
+        );
+        if c.unusable > 0 {
+            println!(
+                "{} entries could not be compared; review each file with radar authorized-keys",
+                c.unusable
+            );
+        }
+        for (i, k) in c.shared.iter().enumerate() {
+            println!("key {}: {}, {} bits", i + 1, k.algorithm, k.bits);
+            for p in &k.places {
+                println!(
+                    "  file {} line {}: {}, {}",
+                    p.file,
+                    p.line,
+                    if p.limited { "limited" } else { "not limited" },
+                    if p.expires { "expires" } else { "no expiry" }
+                );
+            }
+            for l in labels(&k.findings) {
+                println!("  review: {l}");
+            }
+            for a in &k.advisories {
+                println!("  advisory: {}", a.label());
+            }
+        }
+        return;
+    }
+    // Every interpolated value is a number, a boolean or a fixed label.
+    let list = |labels: Vec<&'static str>| -> String {
+        labels
+            .iter()
+            .map(|l| format!("\"{l}\""))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let results: Vec<String> = c
+        .shared
+        .iter()
+        .map(|k| {
+            let places: Vec<String> = k
+                .places
+                .iter()
+                .map(|p| {
+                    format!(
+                        r#"{{"file":{},"line":{},"limited":{},"expires":{}}}"#,
+                        p.file, p.line, p.limited, p.expires
+                    )
+                })
+                .collect();
+            format!(
+                r#"{{"algorithm":"{}","bits":{},"hardware_backed":{},"places":[{}],"findings":[{}],"advisories":[{}]}}"#,
+                k.algorithm,
+                k.bits,
+                k.hardware_backed,
+                places.join(","),
+                list(labels(&k.findings)),
+                list(k.advisories.iter().map(|a| a.label()).collect())
+            )
+        })
+        .collect();
+    println!(
+        r#"{{"schema":1,"source":"untrusted_stdin_authorized_keys_files","status":"{}","files":{},"entries":{},"unusable_entries":{},"distinct_keys":{},"shared_keys":{},"trusted":false,"authorized":false,"host_mutation":false,"results":[{}]}}"#,
+        c.status(),
+        c.files,
+        c.entries,
+        c.unusable,
+        c.distinct,
+        c.shared.len(),
         results.join(",")
     );
 }
@@ -1566,6 +1647,12 @@ fn run() -> Result<(), u8> {
                 .ok_or_else(|| radar_error(radar::Error::Unavailable, json))?;
             let report = radar::review(&input, now).map_err(|e| radar_error(e, json))?;
             radar_output(&report, "untrusted_stdin_authorized_keys", json);
+        }
+        ["radar", "compare-keys"] => {
+            let input = bounded_input(io::stdin().lock())
+                .map_err(|_| radar_error(radar::Error::Input, json))?;
+            let c = keycompare::compare(&input).map_err(|e| radar_error(e, json))?;
+            comparison_output(&c, json);
         }
         ["radar", "known-hosts"] => {
             let input = bounded_input(io::stdin().lock())

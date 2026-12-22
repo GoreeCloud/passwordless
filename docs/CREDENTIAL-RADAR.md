@@ -1,6 +1,6 @@
 # CredentialRadar
 
-> Internal revision rev.2 | Last edited 2026-12-22T17:48:51+00:00 | Development subset; not released
+> Internal revision rev.3 | Last edited 2026-12-22T18:34:18+00:00 | Development subset; not released
 
 CredentialRadar reviews one `authorized_keys` or `known_hosts` file and points out
 the entries that need a decision before a server goes password-free. The first file
@@ -55,9 +55,37 @@ line is not checked for key strength, because revoking a weak key is correct.
 Hashed names cannot be compared, so two keys for one hashed host are not detected.
 `ssh-keygen -F HOST` finds them when the name is known.
 
+## Comparing servers
+
+The same key is often allowed on several servers, but limited on only some of them.
+Collect the files in one folder, then compare them:
+
+    tail -n +1 home.keys vps.keys | gc-passwordless radar compare-keys
+
+`tail` writes a `==> NAME <==` line before each file. Those lines only separate the
+files; the names are never printed. Results use file numbers in the order given.
+
+| Finding | Meaning |
+|---|---|
+| `limited_in_some_files_only` | The key has a `from=` limit, forced command or `restrict` in one file but not in another |
+| `expires_in_some_files_only` | The key has an expiry in one file but not in another |
+| `authority_in_some_files_only` | The key is trusted as a CA in one file but not in another |
+
+`no_source_command_or_restrict_limit` is an advisory when no copy of the key has a
+limit. The comparison says whether a limit exists, not whether two limits are equal,
+so review the lines themselves before relying on them.
+
+Statuses are `no_shared_keys`, `shared_keys_found` and `review_required`. Lines that
+cannot be read are counted in `unusable_entries` and always need review. Between 2 and
+16 files are accepted, with the same total size and entry limits as one file. A line
+inside a file that looks like a `tail` header would be counted as a new file.
+
+Public keys are not secret, but the files show who can reach which server. Keep the
+copies private and delete them afterwards.
+
 ## Status and exit codes
 
-The status is `no_entries`, `no_selected_findings`, `advisories_only` or
+For a single file, the status is `no_entries`, `no_selected_findings`, `advisories_only` or
 `review_required`. A completed review exits 0 whatever it finds, so read the
 status. Refused input or an unavailable inspector exits 2.
 

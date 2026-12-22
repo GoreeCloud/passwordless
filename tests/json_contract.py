@@ -42,7 +42,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="gc-pw-json-contract-") as cwd:
         _, capabilities = run(binary, cwd, ["capabilities"], code=0)
         forms = capabilities["implemented"]
-        assert len(forms) == len(set(forms)) == 73
+        assert len(forms) == len(set(forms)) == 74
         success = {"status", "doctor", "capabilities", "audit ssh-config",
                    "migrate --dry-run", "policy default", "proof challenge", "ssh profile",
                    "radar authorized-keys", "radar known-hosts"}
@@ -70,6 +70,9 @@ def main():
                 _, error = run(binary, cwd, args, payload, 2)
                 assert error == {"schema": 1, "status": "invalid_bounded_input", "authorized": False}
         for payload in (b"gc-test-private-sentinel\x00", b"\xff", b"x"*65537):
+            _, error = run(binary, cwd, ["radar", "compare-keys"], payload, 2)
+            assert error == {"schema": 1, "status": "invalid_authorized_keys_input",
+                             "trusted": False, "authorized": False}
             for kind in ("authorized-keys", "known-hosts"):
                 _, error = run(binary, cwd, ["radar", kind], payload, 2)
                 assert error == {"schema": 1, "status": f"invalid_{kind.replace('-', '_')}_input",
@@ -77,7 +80,7 @@ def main():
         _, error = run(binary, cwd, [b"\xff"], code=2)
         assert error == {"schema": 1, "status": "invalid_argument_encoding", "authorized": False}
         assert not list(pathlib.Path(cwd).iterdir()), "unexpected fixture writes"
-    print("PASS: 73 advertised dispatches, 73 extra-argument refusals, 33 bounded-input refusals, 1 encoding refusal")
+    print("PASS: 74 advertised dispatches, 74 extra-argument refusals, 36 bounded-input refusals, 1 encoding refusal")
 
 
 if __name__ == "__main__":

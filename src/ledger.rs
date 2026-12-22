@@ -648,6 +648,13 @@ mod coordinated_tests {
     }
     #[test]
     fn coordinated_revocation_process_kill_matrix() {
+        kill_matrix(&["-t", "ed25519"]);
+    }
+    #[test]
+    fn coordinated_p256_revocation_process_kill_matrix() {
+        kill_matrix(&["-t", "ecdsa", "-b", "256"]);
+    }
+    fn kill_matrix(revoked_type: &[&str]) {
         use crate::{
             freshguard::publication_tests::kill_child_at,
             recovery::{self, Kind},
@@ -685,9 +692,10 @@ mod coordinated_tests {
             let next = t.dir("next");
             let auth = t.dir("auth");
             let ledger = t.dir("ledger");
-            for n in ["ca", "revoked"] {
+            for (n, kind) in [("ca", &["-t", "ed25519"][..]), ("revoked", revoked_type)] {
                 assert!(Command::new("/usr/bin/ssh-keygen")
-                    .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+                    .args(kind)
+                    .args(["-q", "-N", "", "-f"])
                     .arg(t.0.join(n))
                     .status()
                     .unwrap()

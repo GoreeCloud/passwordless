@@ -251,3 +251,91 @@ fn known_hosts_file_is_classified_without_disclosure() {
         assert!(!text.contains("private-") && !text.contains("aaaa") && !text.contains("192.0.2"));
     }
 }
+
+#[test]
+fn compare_finds_uneven_protection_without_disclosure() {
+    let s = Scratch::new();
+    let phone = s.key("phone", &["-t", "ed25519"]);
+    let backup = s.key("backup", &["-t", "ecdsa", "-b", "256"]);
+    let same = s.key("same", &["-t", "ed25519"]);
+    let open = s.key("open", &["-t", "ed25519"]);
+    let only = s.key("only", &["-t", "ed25519"]);
+    // Use the real tail, so the documented command is what gets tested.
+    let write = |name: &str, text: String| {
+        let path = s.0.join(name);
+        fs::write(&path, text).unwrap();
+        path
+    };
+    let a = write(
+        "private-home",
+        format!("# private-note\n{phone}\nrestrict {same}\n{open}\nexpiry-time=\"20991231Z\",restrict {backup}\n"),
+    );
+    let b = write(
+        "private-vps",
+        format!("{only}\n\nrestrict,pty {phone}\nfrom=\"192.0.2.7\" {same}\n{open}\nrestrict {backup}\nprivate-bad\n"),
+    );
+    let input = Command::new("/usr/bin/tail")
+        .args(["-n", "+1"])
+        .args([&a, &b])
+        .output()
+        .unwrap()
+        .stdout;
+    let (code, output, error) = radar_kind("compare-keys", true, &input);
+    assert_eq!((code, error.as_str()), (Some(0), ""));
+    let place = |file: usize, line: usize, limited: bool, expires: bool| {
+        format!(r#"{{"file":{file},"line":{line},"limited":{limited},"expires":{expires}}}"#)
+    };
+    let key = |algorithm: &str, places: [String; 2], findings: &str, advisories: &str| {
+        format!(
+            r#"{{"algorithm":"{algorithm}","bits":256,"hardware_backed":false,"places":[{}],"findings":[{findings}],"advisories":[{advisories}]}}"#,
+            places.join(",")
+        )
+    };
+    let expected = [
+        key(
+            "ssh-ed25519",
+            [place(1, 2, false, false), place(2, 3, true, false)],
+            r#""limited_in_some_files_only""#,
+            "",
+        ),
+        key(
+            "ssh-ed25519",
+            [place(1, 3, true, false), place(2, 4, true, false)],
+            "",
+            "",
+        ),
+        key(
+            "ssh-ed25519",
+            [place(1, 4, false, false), place(2, 5, false, false)],
+            "",
+            r#""no_source_command_or_restrict_limit""#,
+        ),
+        key(
+            "ecdsa-sha2-nistp256",
+            [place(1, 5, true, true), place(2, 6, true, false)],
+            r#""expires_in_some_files_only""#,
+            "",
+        ),
+    ]
+    .join(",");
+    assert_eq!(
+        output,
+        format!(
+            r#"{{"schema":1,"source":"untrusted_stdin_authorized_keys_files","status":"review_required","files":2,"entries":10,"unusable_entries":1,"distinct_keys":5,"shared_keys":4,"trusted":false,"authorized":false,"host_mutation":false,"results":[{expected}]}}"#
+        ) + "\n"
+    );
+    let (code, human, _) = radar_kind("compare-keys", false, &input);
+    assert_eq!(code, Some(0));
+    assert!(human.contains("  file 1 line 2: not limited, no expiry\n  file 2 line 3: limited, no expiry\n  review: limited_in_some_files_only\n"));
+    for text in [&output, &human] {
+        assert!(!text.contains("private-") && !text.contains("AAAA") && !text.contains("192.0.2"));
+    }
+    let two = format!("==> a <==\nrestrict {phone}\n==> b <==\nrestrict {phone}\n");
+    let (_, output, _) = radar_kind("compare-keys", true, two.as_bytes());
+    assert!(output.contains(r#""status":"shared_keys_found""#));
+    let one = format!("==> a <==\n{phone}\n{phone}\n==> b <==\n{only}\n");
+    let (_, output, _) = radar_kind("compare-keys", true, one.as_bytes());
+    assert!(output.contains(r#""status":"no_shared_keys""#) && output.contains(r#""results":[]"#));
+    let (code, output, _) = radar_kind("compare-keys", true, phone.as_bytes());
+    assert!(code == Some(2) && output.contains("two_to_sixteen_file_headers_required"));
+}
