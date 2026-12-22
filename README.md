@@ -75,6 +75,8 @@ See [ForwardCheck](docs/FORWARD-CHECK.md) for read-only comparison with independ
 
 See [CredentialRadar](docs/CREDENTIAL-RADAR.md) for a read-only review of weak, expired, duplicate and unrestricted `authorized_keys` entries.
 
+See the [threat model](docs/THREAT-MODEL.md) for what each command protects, what it does not, and the open risks.
+
 ### Discover commands
 
 Use `gc-passwordless --help` or `gc-passwordless capabilities` for the full line-oriented command inventory. For integrations use `gc-passwordless --json capabilities`; do not parse human output. Unknown commands or argument combinations in JSON mode return schema 1, status `invalid_command_or_arguments`, `authorized=false` and exit 2. Rejected standard input and badly encoded arguments also return JSON in this mode, with nothing on standard error. This is development-only discovery, not proof that any operation is authorized.

@@ -11,7 +11,7 @@ use std::{
         fd::AsRawFd,
         unix::fs::{MetadataExt, OpenOptionsExt},
     },
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 // Linux O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK. No raw syscalls.
 #[cfg(target_arch = "x86_64")]
@@ -49,6 +49,57 @@ fn owner() -> io::Result<u32> {
     }
     Ok(uid)
 }
+const LINK_LIMIT: usize = 40;
+// Walk every directory and symlink that leads to a store and return its
+// physical path. Another user who can write to any of them could rename one of
+// the owner's private stores over another, for example to restore an old
+// revocation snapshot, without ever reading or changing a file inside it.
+fn trusted_path(path: &Path, uid: u32) -> io::Result<PathBuf> {
+    let push = |pending: &mut Vec<std::ffi::OsString>, p: &Path| {
+        let parts = p.components().rev().filter_map(|c| match c {
+            Component::Normal(name) => Some(name.to_owned()),
+            Component::ParentDir => Some("..".into()),
+            _ => None,
+        });
+        pending.extend(parts);
+    };
+    let mut pending = Vec::new();
+    push(&mut pending, path);
+    let mut current = PathBuf::from("/");
+    let mut links = 0;
+    loop {
+        let m = fs::symlink_metadata(&current)?;
+        if !m.is_dir() || (m.uid() != 0 && m.uid() != uid) {
+            return Err(err());
+        }
+        let Some(name) = pending.pop() else {
+            return Ok(current);
+        };
+        // The sticky bit stops other users renaming entries they do not own.
+        if m.mode() & 0o022 != 0 && m.mode() & 0o1000 == 0 {
+            return Err(err());
+        }
+        if name == ".." {
+            current.pop();
+            continue;
+        }
+        let next = current.join(name);
+        let m = fs::symlink_metadata(&next)?;
+        if !m.file_type().is_symlink() {
+            current = next;
+            continue;
+        }
+        links += 1;
+        if links > LINK_LIMIT || (m.uid() != 0 && m.uid() != uid) {
+            return Err(err());
+        }
+        let target = fs::read_link(&next)?;
+        if target.is_absolute() {
+            current = PathBuf::from("/");
+        }
+        push(&mut pending, &target);
+    }
+}
 pub(crate) struct Store {
     dir: File,
     path: PathBuf,
@@ -66,6 +117,11 @@ impl Store {
             .open(path)?;
         let m = dir.metadata()?;
         if !m.is_dir() || m.uid() != uid || m.mode() & 0o7777 != 0o700 {
+            return Err(err());
+        }
+        // Bind the checked path to the directory already open.
+        let checked = fs::symlink_metadata(trusted_path(path, uid)?)?;
+        if (checked.dev(), checked.ino()) != (m.dev(), m.ino()) {
             return Err(err());
         }
         let path = PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()));
