@@ -1,6 +1,6 @@
 # Threat model
 
-> Internal revision rev.4 | Last edited 2026-12-22T18:19:55+00:00 | Development source; not released
+> Internal revision rev.5 | Last edited 2026-12-22T18:34:18+00:00 | Development source; not released
 
 This covers every command in the current development source. It says what each one
 protects, what it relies on, and what is still open. It is a self-review by the
@@ -62,7 +62,7 @@ and the current-state records need to live somewhere F cannot reach.
 
 `status`, `doctor`, `capabilities`, `policy default`, `policy check`,
 `audit ssh-config`, `migrate --dry-run`, `radar authorized-keys`,
-`radar known-hosts`, `device inspect`,
+`radar known-hosts`, `radar compare-keys`, `device inspect`,
 `cert inspect`, `ssh profile`, `fresh key-id`
 
 - **Main risk:** someone treats a clean result as permission to change a server.
@@ -132,7 +132,7 @@ and the current-state records need to live somewhere F cannot reach.
 - **Controls:** these commands describe and compare. None repairs a store or removes a
   lock. Approvals are signed and short-lived. Those made with `token-issue` are also
   single-use, and the approver's key must differ from the key being revoked. Process
-  kills are tested at 61 points.
+  kills are tested at 107 points, with both types of revoked key where one is involved.
 - **Still open:** there is no repair command, so a blocked store needs manual review.
   Power loss and disk faults are untested. Several stores cannot be read at one instant,
   so stop other writers first.

@@ -490,10 +490,13 @@ mod lifecycle_tests {
             let _ = fs::remove_dir_all(&self.0);
         }
     }
-    fn key(root: &Path, n: &str) -> PathBuf {
+    const ED25519: &[&str] = &["-t", "ed25519"];
+    const P256: &[&str] = &["-t", "ecdsa", "-b", "256"];
+    fn key(root: &Path, n: &str, kind: &[&str]) -> PathBuf {
         let p = root.join(n);
         assert!(Command::new("/usr/bin/ssh-keygen")
-            .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+            .args(kind)
+            .args(["-q", "-N", "", "-f"])
             .arg(&p)
             .status()
             .unwrap()
@@ -510,15 +513,15 @@ mod lifecycle_tests {
         signer: PathBuf,
     }
     impl Fixture {
-        fn new() -> Self {
+        fn new(revoked_type: &[&str]) -> Self {
             let root = Temp::new();
             let old = root.dir("old");
             let new = root.dir("new");
             let auth = root.dir("auth");
             let ledger = root.dir("ledger");
-            let ca = key(&root.0, "ca");
-            let revoked = key(&root.0, "revoked");
-            let signer = key(&root.0, "reviewer");
+            let ca = key(&root.0, "ca", ED25519);
+            let revoked = key(&root.0, "revoked", revoked_type);
+            let signer = key(&root.0, "reviewer", ED25519);
             let krl = root.0.join("empty.krl");
             assert!(Command::new("/usr/bin/ssh-keygen")
                 .args(["-q", "-k", "-f"])
@@ -659,9 +662,9 @@ mod lifecycle_tests {
         });
         panic!("requested token boundary not reached");
     }
-    fn matrix(valid: bool) {
+    fn matrix(valid: bool, revoked_type: &[&str]) {
         use VerifyBoundary::*;
-        let f = Fixture::new();
+        let f = Fixture::new(revoked_type);
         let root = &f.root.0;
         let paths = paths(root);
         let before = evidence(root);
@@ -771,10 +774,18 @@ mod lifecycle_tests {
     }
     #[test]
     fn verified_review_process_kill_matrix() {
-        matrix(true);
+        matrix(true, ED25519);
+    }
+    #[test]
+    fn verified_p256_review_process_kill_matrix() {
+        matrix(true, P256);
     }
     #[test]
     fn rejected_review_process_kill_matrix() {
-        matrix(false);
+        matrix(false, ED25519);
+    }
+    #[test]
+    fn rejected_p256_review_process_kill_matrix() {
+        matrix(false, P256);
     }
 }

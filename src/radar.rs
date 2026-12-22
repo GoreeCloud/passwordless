@@ -28,6 +28,7 @@ const TYPES: &[(&str, &str)] = &[
 pub enum Error {
     Input,
     HostInput,
+    FileHeaders,
     PrivateKey,
     TooManyEntries,
     Unavailable,
@@ -38,6 +39,7 @@ impl Error {
         match self {
             Self::Input => "invalid_authorized_keys_input",
             Self::HostInput => "invalid_known_hosts_input",
+            Self::FileHeaders => "two_to_sixteen_file_headers_required",
             Self::PrivateKey => "private_key_material_refused",
             Self::TooManyEntries => "too_many_entries",
             Self::Unavailable => "inspection_unavailable",
@@ -64,6 +66,9 @@ pub enum Finding {
     EveryHost,
     AlsoRevoked,
     ConflictingKey,
+    LimitedInSome,
+    ExpiresInSome,
+    AuthorityInSome,
 }
 impl Finding {
     pub fn label(self) -> &'static str {
@@ -83,6 +88,9 @@ impl Finding {
             Self::EveryHost => "matches_every_host",
             Self::AlsoRevoked => "key_also_marked_revoked",
             Self::ConflictingKey => "different_key_for_same_host",
+            Self::LimitedInSome => "limited_in_some_files_only",
+            Self::ExpiresInSome => "expires_in_some_files_only",
+            Self::AuthorityInSome => "authority_in_some_files_only",
         }
     }
 }
@@ -152,12 +160,12 @@ impl Report {
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
-struct Options {
-    certificate_authority: bool,
-    limited: bool,
+pub(crate) struct Options {
+    pub certificate_authority: bool,
+    pub limited: bool,
     touch_waived: bool,
     unverified: bool,
-    expiry: Option<(i64, bool)>,
+    pub expiry: Option<(i64, bool)>,
 }
 
 /// One public key as written, before OpenSSH has decoded it.
@@ -181,10 +189,10 @@ impl KeyText<'_> {
     }
 }
 
-struct Candidate<'a> {
-    line: usize,
-    key: KeyText<'a>,
-    options: Options,
+pub(crate) struct Candidate<'a> {
+    pub line: usize,
+    pub key: KeyText<'a>,
+    pub options: Options,
 }
 
 pub(crate) fn is_blank(c: char) -> bool {
@@ -405,7 +413,7 @@ pub(crate) fn parse_key(text: &str) -> Result<KeyText<'_>, (&'static str, Findin
     Ok(KeyText { name, label, blob })
 }
 
-fn parse_line(number: usize, line: &str) -> Result<Candidate<'_>, Entry> {
+pub(crate) fn parse_line(number: usize, line: &str) -> Result<Candidate<'_>, Entry> {
     let bad = |(algorithm, finding)| Entry::unusable(number, algorithm, finding);
     let first = line.split(is_blank).next().unwrap_or("");
     let (options, key) = if known_type(first).is_some() || certificate_type(first) {
@@ -482,6 +490,18 @@ fn parse_output(text: &str, count: usize) -> Result<Vec<Option<Observed<'_>>>, E
         return Err(Error::Unavailable);
     }
     Ok(out)
+}
+
+/// Number of entry lines in input that holds no private key.
+pub(crate) fn entry_count(input: &str) -> Result<usize, Error> {
+    if input.contains("PRIVATE KEY-----") {
+        return Err(Error::PrivateKey);
+    }
+    Ok(input
+        .lines()
+        .map(|line| line.trim_start_matches(is_blank))
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .count())
 }
 
 /// Numbered lines that hold an entry, without blanks and comments.
