@@ -63,6 +63,16 @@ pub(crate) fn ca_key(input: &str) -> Result<String, Error> {
     credential::inspect(&canon, Kind::Key).map_err(|_| Error::Input)?;
     Ok(canon)
 }
+/// A device or certificate subject key: Ed25519 or P-256, in its one accepted
+/// spelling. Authorities, reviewers and checkpoint signers stay Ed25519.
+pub(crate) fn subject_key(input: &str) -> Result<String, Error> {
+    let (_, _, canon) = credential::normalize(input, Kind::Key).map_err(|_| Error::Input)?;
+    if !credential::canonical_device_key(canon.trim_end()) {
+        return Err(Error::Input);
+    }
+    credential::inspect(&canon, Kind::Key).map_err(|_| Error::Input)?;
+    Ok(canon)
+}
 struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Result<Self, Error> {
@@ -231,10 +241,19 @@ fn time(s: &str) -> Result<i64, Error> {
 }
 fn profile(text: &str, p: &str) -> Result<(), Error> {
     let l: Vec<_> = text.lines().map(str::trim).collect();
-    if l.len() != 10
+    // The two lines must describe the same key type.
+    let subject = [
+        (credential::ED25519_CERT, "ED25519-CERT"),
+        (credential::P256_CERT, "ECDSA-CERT"),
+    ]
+    .iter()
+    .any(|(name, label)| {
+        l.len() == 10
+            && l[1] == format!("Type: {name} user certificate")
+            && l[2].starts_with(&format!("Public key: {label} SHA256:"))
+    });
+    if !subject
         || l[0] != "/dev/stdin:"
-        || l[1] != "Type: ssh-ed25519-cert-v01@openssh.com user certificate"
-        || !l[2].starts_with("Public key: ED25519-CERT SHA256:")
         || !l[3].starts_with("Signing CA: ED25519 SHA256:")
         || !l[3].ends_with("(using ssh-ed25519)")
         || !l[4]
@@ -339,11 +358,13 @@ pub(crate) fn revision_store(s: &Store, p: &str) -> Result<Revision, Error> {
     })
 }
 // Compare exactly one nominated addition in the deliberately restricted
-// explicit bare Ed25519 profile. Existing general KRL readers are unchanged.
+// explicit bare key profile. Existing general KRL readers are unchanged.
 pub struct AdditiveProof {
     pub old_count: usize,
     pub new_count: usize,
     pub version: u64,
+    /// Short fixed name of the added key type.
+    pub key_type: &'static str,
 }
 pub fn prove(
     old: &Path,
@@ -356,7 +377,7 @@ pub fn prove(
     if !principal(p) || !challenge(old_digest) || !challenge(new_digest) {
         return Err(Error::Input);
     }
-    let nominated = ca_key(revoked)?;
+    let nominated = subject_key(revoked)?;
     let a = Store::open(old).map_err(store)?;
     let b = Store::open(new).map_err(store)?;
     prove_store(&a, &b, p, old_digest, new_digest, &nominated, None)
@@ -402,8 +423,8 @@ pub(crate) fn prove_store(
         return Err(Error::Rejected);
     }
     if let Some(reviewer) = reviewer {
-        let raw = crate::trustproof::raw_key(reviewer)?;
-        if new_set.keys.contains(&raw) || reviewer == anchor.1 {
+        let blob = crate::trustproof::wire_key(reviewer)?;
+        if new_set.keys.contains(&blob) || reviewer == anchor.1 {
             return Err(Error::Rejected);
         }
     }
@@ -412,7 +433,7 @@ pub(crate) fn prove_store(
         .difference(&old_set.keys)
         .next()
         .ok_or(Error::Rejected)?;
-    if !crate::trustproof::nominated(added, nominated)? {
+    if *added != crate::trustproof::wire_key(nominated)? {
         return Err(Error::Rejected);
     }
     inventory(a)?;
@@ -428,6 +449,11 @@ pub(crate) fn prove_store(
         old_count: old_set.keys.len(),
         new_count: new_set.keys.len(),
         version: new_set.version,
+        key_type: if nominated.starts_with(credential::P256) {
+            "p256"
+        } else {
+            "ed25519"
+        },
     })
 }
 pub fn successor(
@@ -459,8 +485,8 @@ pub(crate) fn successor_observed(
     if !principal(p) || !challenge(expected_digest) {
         return Err(Error::Input);
     }
-    // Deliberately accept only one canonical bare Ed25519 public key (not KRL instructions).
-    let revoked = ca_key(revoked)?;
+    // Deliberately accept only one canonical bare public key (not KRL instructions).
+    let revoked = subject_key(revoked)?;
     let source = Store::open(old).map_err(store)?;
     inventory(&source)?;
     let (expected, key) = load_anchor(&source)?;
@@ -627,15 +653,17 @@ fn verify_inner(
     let mut l = result.lines();
     let good = l.next().ok_or(Error::Rejected)?;
     let cert = l.next().ok_or(Error::Rejected)?;
-    if !good.starts_with(&format!(
-        "Good \"{namespace}\" signature for {p} with ED25519-CERT key SHA256:"
-    )) || l.next().is_some()
-    {
-        return Err(Error::Profile);
-    }
     let (alg, _, cert) =
         credential::normalize(cert, Kind::Certificate).map_err(|_| Error::Profile)?;
-    if alg != "ssh-ed25519-cert-v01@openssh.com" {
+    let label = match alg {
+        credential::ED25519_CERT => "ED25519-CERT",
+        credential::P256_CERT => "ECDSA-CERT",
+        _ => return Err(Error::Profile),
+    };
+    if !good.starts_with(&format!(
+        "Good \"{namespace}\" signature for {p} with {label} key SHA256:"
+    )) || l.next().is_some()
+    {
         return Err(Error::Profile);
     }
     let mut c = command("/usr/bin/ssh-keygen");

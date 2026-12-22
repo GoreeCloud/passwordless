@@ -88,7 +88,7 @@ pub fn issue(policy_dir: &Path, principal: &str, ttl: u32, subject: &str) -> Res
     if ttl < 60 || ttl > policy.certificate_ttl_seconds || policy.offline_ttl_seconds != 0 {
         return Err(Error::Policy);
     }
-    let subject = trust::ca_key(subject).map_err(|_| Error::Input)?;
+    let subject = trust::subject_key(subject).map_err(|_| Error::Input)?;
     let d = Scratch::new()?;
     d.write("subject.pub", &subject)?;
     let mut cmd = trust::command("/usr/bin/ssh-keygen");
@@ -135,7 +135,13 @@ pub fn issue(policy_dir: &Path, principal: &str, ttl: u32, subject: &str) -> Res
     let (alg, _, certificate) =
         credential::normalize(&d.read("subject-cert.pub")?, Kind::Certificate)
             .map_err(|_| Error::Profile)?;
-    if alg != "ssh-ed25519-cert-v01@openssh.com" {
+    // OpenSSH must certify the key type that was supplied.
+    let expected = if subject.starts_with(credential::P256) {
+        credential::P256_CERT
+    } else {
+        credential::ED25519_CERT
+    };
+    if alg != expected {
         return Err(Error::Profile);
     }
     let mut cmd = trust::command("/usr/bin/ssh-keygen");

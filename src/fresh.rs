@@ -67,6 +67,11 @@ pub fn key_id(input: &str) -> Result<String, Error> {
     let key = trust::ca_key(input).map_err(|_| Error::Input)?;
     pin(&key)
 }
+/// The same identifier for a revoked subject key, which may also be P-256.
+pub(crate) fn subject_id(input: &str) -> Result<String, Error> {
+    let key = trust::subject_key(input).map_err(|_| Error::Input)?;
+    pin(&key)
+}
 pub struct Context<'a> {
     pub ledger: &'a Path,
     pub authority: &'a Path,

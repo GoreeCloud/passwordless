@@ -8,7 +8,7 @@ Owner-local create-only policy save/show and detached Ed25519 signature verifica
 
 DeviceRegistry and NonceGuard: owner-nominated local key records, revocation, boot-scoped expiring single-use challenges and signature verification against stored key. No authenticated session, identity proof or access grant.
 
-TrustAnchor and CertGuard: create-only owner-selected CA and KRL snapshots, restricted Ed25519 certificate signature verification with principal, validity and revocation checks against the supplied snapshot. No freshness or authorization.
+TrustAnchor and CertGuard: create-only owner-selected CA and KRL snapshots, restricted Ed25519 and P-256 certificate signature verification with principal, validity and revocation checks against the supplied snapshot. No freshness or authorization.
 
 PassSSH development subset: strict client profile generator and real isolated OpenSSH certificate login regression fixture. No production connection or signing service.
 
@@ -36,7 +36,7 @@ TrustLedger supports coordinated additive revocation with current-head/digest ch
 
 RecoveryGuard supports cross-store reconciliation with independently retained prior head, validated ledger tail and exact old/new snapshot digests; no repair authorization or additive proof.
 
-TrustProof development subset: independently retained old/new snapshot digests, restricted explicit Ed25519 KRL exact-set comparison and single nominated addition; no general KRL proof, freshness or authorization.
+TrustProof development subset: independently retained old/new snapshot digests, restricted explicit-key KRL exact-set comparison and single nominated addition; no general KRL proof, freshness or authorization.
 
 RecoveryApprove development subset: signed short-lived review of ledger-ahead evidence, restricted TrustProof and marker metadata binding; no execution token, nonce consumption or repair authority.
 
@@ -66,4 +66,4 @@ CLI discovery: help, human capabilities and JSON capabilities share one static i
 
 CredentialRadar development subset: read-only review of one supplied `authorized_keys` file for weak, expired, soon-expiring, duplicate, unusable and unrestricted entries and trusted certificate authorities. Line numbers and fixed labels only. It also reviews `known_hosts` for weak, conflicting, revoked and catch-all server keys. 82 verdicts compared with real OpenSSH 9.6 and 10.0. No file discovery, key removal, host change or authorization.
 
-P-256 device keys: `device enroll`, `nonce` and `proof verify` accept ECDSA P-256 as well as Ed25519, so a key held by a TPM 2.0 chip can be used. Certificates remain Ed25519 only. Enrollment is not proof of hardware.
+P-256 keys: devices and certificate subjects may be ECDSA P-256 as well as Ed25519, so a key held by a TPM 2.0 chip can answer challenges, hold a short-lived certificate and be revoked. Authorities, reviewers and checkpoint signers remain Ed25519. Enrollment is not proof of hardware.

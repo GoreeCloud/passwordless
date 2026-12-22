@@ -28,7 +28,6 @@ pub enum Error {
     Store,
     Busy,
     Limit,
-    KeyType,
     Duplicate,
     Missing,
     Revoked,
@@ -44,7 +43,6 @@ impl Error {
             Self::Store => "registry_rejected_or_indeterminate",
             Self::Busy => "registry_busy_or_interrupted",
             Self::Limit => "registry_capacity_reached",
-            Self::KeyType => "device_key_type_not_supported_for_certificates",
             Self::Duplicate => "device_key_already_registered",
             Self::Missing => "device_not_found",
             Self::Revoked => "device_revoked",
@@ -438,11 +436,6 @@ fn issue_inner(
         let mut r = load(s, id)?;
         if r.revoked {
             return Err(Error::Revoked);
-        }
-        // The certificate profile is Ed25519 only, so never issue a certificate
-        // challenge that no signature could answer.
-        if trust.is_some() && r.key.split(' ').next() != Some(credential::ED25519) {
-            return Err(Error::KeyType);
         }
         let (boot, issued) = clock()?;
         let nonce = local::random_hex().map_err(store)?;

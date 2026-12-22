@@ -116,7 +116,7 @@ pub fn issue(
         return Err(Error::Input);
     }
     // The signer must not be the nominated revoked key.
-    if fresh::key_id(key).map_err(|_| Error::Input)? == pin {
+    if fresh::subject_id(key).map_err(|_| Error::Input)? == pin {
         return Err(Error::Rejected);
     }
     FORMAT.locked(path, |s, exists| {

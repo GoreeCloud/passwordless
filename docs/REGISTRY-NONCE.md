@@ -3,9 +3,9 @@
 Device keys may be Ed25519 or ECDSA P-256 (`ecdsa-sha2-nistp256`). P-256 is the type
 that TPM 2.0 chips and most platform key stores hold. Each key has one accepted
 spelling, so it cannot be enrolled twice. The registry does not know where a private
-key is kept: enrolling a P-256 key is not proof of hardware. Certificate challenges
-(`certflow`, `authority issue`) still need an Ed25519 device. Earlier builds refuse a
-registry that contains a P-256 key.
+key is kept: enrolling a P-256 key is not proof of hardware. Both types can hold
+certificates and be revoked by key. Authorities, reviewers and checkpoint signers
+must still be Ed25519. Earlier builds refuse a registry that contains a P-256 key.
 
 `tests/external_signer_fixture.py` enrolls a P-256 key whose signatures are made
 outside OpenSSH. By default it uses a temporary software key. With `--tpm` it uses the

@@ -21,6 +21,21 @@ impl Temp {
     fn path(&self) -> &str {
         self.0.to_str().unwrap()
     }
+    // tests/trust_cert_p256.rs includes this file as a module to repeat every
+    // test with a P-256 certificate subject.
+    fn subject_key(&self, n: &str) -> PathBuf {
+        if !module_path!().starts_with("trust_cert_p256") {
+            return self.key(n);
+        }
+        let p = self.0.join(n);
+        assert!(Command::new("/usr/bin/ssh-keygen")
+            .args(["-q", "-t", "ecdsa", "-b", "256", "-N", "", "-C", "fixture", "-f"])
+            .arg(&p)
+            .status()
+            .unwrap()
+            .success());
+        p
+    }
     fn key(&self, n: &str) -> PathBuf {
         let p = self.0.join(n);
         assert!(Command::new("/usr/bin/ssh-keygen")
@@ -120,7 +135,7 @@ fn empty_setup() -> (Temp, Temp, PathBuf, PathBuf) {
     let d = Temp::new();
     let k = Temp::new();
     let ca = k.key("ca");
-    let user = k.key("user");
+    let user = k.subject_key("user");
     anchor(&d, &ca);
     import(&d, &krl(&k, Path::new("/dev/null")));
     (d, k, ca, user)
@@ -1253,6 +1268,27 @@ fn ledger_concurrent_append_and_recovery() {
 }
 
 fn fresh_pin(k: &Path) -> String {
+    let public = fs::read_to_string(k.with_extension("pub")).unwrap();
+    if public.starts_with("ecdsa-") {
+        // A P-256 subject can never be a signer or reviewer. Compute the value
+        // it would have, so tests can still try to use it as one.
+        assert_eq!(cli(&["fresh", "key-id"], public.as_bytes()).0, 2);
+        let line: Vec<_> = public.split(' ').take(2).collect();
+        let mut child = Command::new("/usr/bin/sha256sum")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let text = line.join(" ") + "\n";
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(text.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        return String::from_utf8(out.stdout).unwrap()[..64].to_owned();
+    }
     let (c, o) = cli(
         &["fresh", "key-id"],
         &fs::read(k.with_extension("pub")).unwrap(),
@@ -4103,38 +4139,51 @@ fn forward_check_matches_retained_plan_and_distinguishes_obstruction() {
 }
 
 #[test]
-fn p256_device_cannot_request_a_certificate_challenge() {
-    let (trust, keys, _, _) = empty_setup();
-    let reg = Temp::new();
-    let p = keys.0.join("p256");
-    assert!(Command::new("/usr/bin/ssh-keygen")
-        .args(["-q", "-t", "ecdsa", "-b", "256", "-N", "", "-f"])
-        .arg(&p)
-        .status()
-        .unwrap()
-        .success());
-    let id = flow_enroll(&reg, &p);
-    let s = "a".repeat(64);
-    let (c, o) = cli(
-        &[
-            "--json",
-            "certflow",
-            "issue",
-            reg.path(),
-            trust.path(),
-            &id,
-            &s,
-            "fixture",
-            "60",
-        ],
-        b"",
-    );
-    assert_eq!(c, 2, "{o}");
+fn mixed_key_types_revoke_independently() {
+    let (old, k, ca, user) = empty_setup();
+    let typed = |name: &str, bits: &str| {
+        let p = k.0.join(name);
+        assert!(Command::new("/usr/bin/ssh-keygen")
+            .args(["-q", "-t", "ecdsa", "-b", bits, "-N", "", "-f"])
+            .arg(&p)
+            .status()
+            .unwrap()
+            .success());
+        p
+    };
+    let ed = k.key("ed");
+    let p256 = typed("p256", "256");
+    let p384 = typed("p384", "384");
+    let sign_with = |key: &Path| {
+        let c = cert(&ca, key, Some(P), "-1m:+5m", &[]);
+        sign(&c, P, NONCE, gc_passwordless::trust::NAMESPACE)
+    };
+    let (sig_ed, sig_p256, sig_p384) = (sign_with(&ed), sign_with(&p256), sign_with(&p384));
+    assert_eq!(check(&old, P, NONCE, &sig_ed).0, 0);
+    assert_eq!(check(&old, P, NONCE, &sig_p256).0, 0);
+    let (c, o) = check(&old, P, NONCE, &sig_p384);
+    assert!(c == 2 && o.contains("certificate_profile_rejected"), "{o}");
+    let (middle, last) = (Temp::new(), Temp::new());
+    let d0 = revision(&old).0;
+    assert_eq!(successor(&old, &middle, &d0, &p384).0, 2);
+    assert_eq!(successor(&old, &middle, &d0, &p256).0, 0);
+    assert_eq!(check(&middle, P, NONCE, &sig_ed).0, 0);
+    assert_eq!(check(&middle, P, NONCE, &sig_p256).0, 2);
+    let d1 = revision(&middle).0;
+    assert_eq!(successor(&middle, &last, &d1, &ed).0, 0);
+    assert_eq!(check(&last, P, NONCE, &sig_ed).0, 2);
+    assert_eq!(check(&last, P, NONCE, &sig_p256).0, 2);
+    let d2 = revision(&last).0;
+    let (c, o) = prove_delta(&old, &middle, &d0, &d1, &p256);
     assert!(
-        o.contains("device_key_type_not_supported_for_certificates"),
+        c == 0 && o.contains("\"status\":\"explicit_p256_addition_verified\""),
         "{o}"
     );
-    // The refusal leaves no challenge and no lock behind.
-    let (c, o) = cli(&["--json", "device", "status", reg.path(), &id], b"");
-    assert!(c == 0 && o.contains("false"), "{o}");
+    let (c, o) = prove_delta(&middle, &last, &d1, &d2, &ed);
+    assert!(
+        c == 0 && o.contains("\"status\":\"explicit_ed25519_addition_verified\""),
+        "{o}"
+    );
+    assert_eq!(prove_delta(&old, &middle, &d0, &d1, &ed).0, 2);
+    assert_eq!(prove_delta(&middle, &last, &d1, &d2, &user).0, 2);
 }

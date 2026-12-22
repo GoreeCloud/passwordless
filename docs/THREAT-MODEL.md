@@ -1,6 +1,6 @@
 # Threat model
 
-> Internal revision rev.3 | Last edited 2026-12-22T12:07:40+00:00 | Development source; not released
+> Internal revision rev.4 | Last edited 2026-12-22T18:19:55+00:00 | Development source; not released
 
 This covers every command in the current development source. It says what each one
 protects, what it relies on, and what is still open. It is a self-review by the
@@ -36,7 +36,7 @@ and the current-state records need to live somewhere F cannot reach.
 ## What everything relies on
 
 - The Linux kernel and file system, `/proc`, and `/dev/urandom`.
-- The installed `ssh-keygen`, `timeout`, `sha256sum`, `base64` and `date` in
+- The installed `ssh-keygen`, `timeout`, `sha256sum` and `date` in
   `/usr/bin`. OpenSSH does all signature, certificate and revocation list
   cryptography. This project implements none.
 - A `/tmp` owned by root with the sticky bit set.
@@ -112,6 +112,7 @@ and the current-state records need to live somewhere F cannot reach.
 - **Controls:** successors may only add revocations. Updates must name the expected
   current value. Policy updates may only tighten. Ledger entries are hash-linked, and
   `ledger continuity` compares them with values kept elsewhere.
+  A certificate subject may be Ed25519 or P-256, and either can be revoked by key.
 - **Still open:** someone who can restore all the stores together (E or F) leaves them
   consistent with each other. Only values kept on another system reveal that, and no
   such system is connected yet. `authority revoke` and `ledger append` can leave a gap
