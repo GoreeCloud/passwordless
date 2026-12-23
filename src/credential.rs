@@ -51,6 +51,13 @@ const TYPES: &[(&str, &str)] = &[
         "ECDSA-SK-CERT",
     ),
 ];
+/// Fixed name and `ssh-keygen` label of a certificate type.
+pub(crate) fn certificate_type(token: &str) -> Option<(&'static str, &'static str)> {
+    TYPES
+        .iter()
+        .copied()
+        .find(|(name, _)| *name == token && name.contains("-cert-v01@"))
+}
 pub(crate) const ED25519: &str = "ssh-ed25519";
 // The key type held by TPM 2.0 chips and most platform key stores.
 pub(crate) const P256: &str = "ecdsa-sha2-nistp256";

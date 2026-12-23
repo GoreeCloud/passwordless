@@ -11,7 +11,7 @@ apt-get install -y -qq --no-install-recommends openssh-client openssh-server ope
 mkdir -p /run/sshd
 useradd --create-home --shell /bin/sh fixture
 ssh -V
-for test in ssh_fixture radar_fixture known_hosts_fixture external_signer_fixture; do
+for test in ssh_fixture radar_fixture known_hosts_fixture certificates_fixture external_signer_fixture; do
     # No pipe here: a pipe would hide a failed fixture from "set -e".
     runuser -u fixture -- python3 -I -B "$source_dir/tests/$test.py" "$binary" >/tmp/result 2>&1 || {
         cat /tmp/result

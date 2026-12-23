@@ -5,8 +5,11 @@
 Planned native, open-source, Linux-first toolkit for headless SSH, scoped elevation, device trust, short-lived credentials, workload identity and safe migration. Unreleased development foundation: CLI diagnostics, advisory SSH transcript and policy validation, OpenSSH-backed public credential inspection. No authentication, signing or deployment. Target platforms: Linux AMD64/ARM64, CLI/TUI, web/PWA, Android and native Linux clients. No custom cryptography; qualified protocol reuse and independent security testing required.
 
 - [Roadmap](docs/ROADMAP.md)
-- [Features](docs/FEATURES.md)
-- [Objectives](docs/OBJECTIVES.md)
+- [Implemented features](docs/IMPLEMENTED%20FEATURES.md) and [planned features](docs/PLANNED%20FEATURES.md)
+- [Feature details](docs/FEATURES.md)
+- [Objectives](docs/OBJECTIVES.md) and [competitive objectives](docs/COMPETITIVE-OBJECTIVES.md)
+- [Integrations](docs/INTEGRATIONS.md)
+- [Changelogs](docs/CHANGELOGS.md)
 - [License](LICENSE) (Apache-2.0)
 
 ## Development
@@ -73,7 +76,7 @@ See [ForwardPlan](docs/FORWARD-PLAN.md) for read-only, exact target-record recov
 
 See [ForwardCheck](docs/FORWARD-CHECK.md) for read-only comparison with independently retained proposed postconditions.
 
-See [CredentialRadar](docs/CREDENTIAL-RADAR.md) for a read-only review of weak, expired, duplicate and unrestricted `authorized_keys` entries, and of the servers trusted in `known_hosts`.
+See [CredentialRadar](docs/CREDENTIAL-RADAR.md) for a read-only review of weak, expired, duplicate and unrestricted `authorized_keys` entries, of the servers trusted in `known_hosts`, and of SSH certificates.
 
 See the [threat model](docs/THREAT-MODEL.md) for what each command protects, what it does not, and the open risks.
 

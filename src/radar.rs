@@ -28,6 +28,7 @@ const TYPES: &[(&str, &str)] = &[
 pub enum Error {
     Input,
     HostInput,
+    CertificateInput,
     FileHeaders,
     PrivateKey,
     TooManyEntries,
@@ -39,6 +40,7 @@ impl Error {
         match self {
             Self::Input => "invalid_authorized_keys_input",
             Self::HostInput => "invalid_known_hosts_input",
+            Self::CertificateInput => "invalid_certificates_input",
             Self::FileHeaders => "two_to_sixteen_file_headers_required",
             Self::PrivateKey => "private_key_material_refused",
             Self::TooManyEntries => "too_many_entries",
@@ -69,6 +71,13 @@ pub enum Finding {
     LimitedInSome,
     ExpiresInSome,
     AuthorityInSome,
+    NotCertificate,
+    WeakAuthority,
+    Sha1Signature,
+    NotYetValid,
+    NeverExpires,
+    NoNames,
+    UnsupportedCritical,
 }
 impl Finding {
     pub fn label(self) -> &'static str {
@@ -91,6 +100,13 @@ impl Finding {
             Self::LimitedInSome => "limited_in_some_files_only",
             Self::ExpiresInSome => "expires_in_some_files_only",
             Self::AuthorityInSome => "authority_in_some_files_only",
+            Self::NotCertificate => "not_a_certificate",
+            Self::WeakAuthority => "weak_authority_key",
+            Self::Sha1Signature => "sha1_signature",
+            Self::NotYetValid => "not_yet_valid",
+            Self::NeverExpires => "never_expires",
+            Self::NoNames => "no_names_listed",
+            Self::UnsupportedCritical => "unsupported_critical_option",
         }
     }
 }
@@ -104,6 +120,7 @@ pub enum Advisory {
     HostsVisible,
     SharedKey,
     MarkedRevoked,
+    LongLifetime,
 }
 impl Advisory {
     pub fn label(self) -> &'static str {
@@ -114,6 +131,7 @@ impl Advisory {
             Self::HostsVisible => "host_names_not_hashed",
             Self::SharedKey => "key_used_on_several_lines",
             Self::MarkedRevoked => "marked_revoked",
+            Self::LongLifetime => "valid_for_more_than_30_days",
         }
     }
 }
@@ -172,7 +190,7 @@ pub(crate) struct Options {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct KeyText<'a> {
     pub name: &'static str,
-    label: &'static str,
+    pub label: &'static str,
     pub blob: &'a str,
 }
 impl KeyText<'_> {
@@ -180,7 +198,7 @@ impl KeyText<'_> {
         self.name.starts_with("sk-")
     }
     pub fn strength(&self, bits: u32, findings: &mut Vec<Finding>, advisories: &mut Vec<Advisory>) {
-        match self.label {
+        match self.label.trim_end_matches("-CERT") {
             "DSA" => findings.push(Finding::WeakKey),
             "RSA" if bits < 2048 => findings.push(Finding::WeakKey),
             "RSA" if bits < 3072 => advisories.push(Advisory::RsaBelow3072),
@@ -387,6 +405,18 @@ fn certificate_type(token: &str) -> bool {
     token.ends_with("-cert-v01@openssh.com")
 }
 
+// Transport framing only; OpenSSH owns all actual key decoding.
+pub(crate) fn blob_framing(blob: &str) -> bool {
+    !blob.is_empty()
+        && blob
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+}
+/// A pattern made only of wildcards, such as "*", matches any host name.
+pub(crate) fn every_host_pattern(pattern: &[u8]) -> bool {
+    pattern.contains(&b'*') && pattern.iter().all(|b| matches!(b, b'*' | b'?'))
+}
+
 /// Parse "keytype base64 [comment]". The comment may hold any text.
 pub(crate) fn parse_key(text: &str) -> Result<KeyText<'_>, (&'static str, Finding)> {
     let mut fields = text.split(is_blank).filter(|f| !f.is_empty());
@@ -402,12 +432,7 @@ pub(crate) fn parse_key(text: &str) -> Result<KeyText<'_>, (&'static str, Findin
         ));
     };
     let blob = fields.next().unwrap_or("");
-    // Transport framing only; OpenSSH owns all actual key decoding.
-    if blob.is_empty()
-        || !blob
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
-    {
+    if !blob_framing(blob) {
         return Err((name, Finding::Malformed));
     }
     Ok(KeyText { name, label, blob })

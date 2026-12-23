@@ -29,6 +29,7 @@ jobs:
       - run: python3 tests/ssh_fixture.py target/release/gc-passwordless
       - run: python3 tests/radar_fixture.py target/release/gc-passwordless
       - run: python3 tests/known_hosts_fixture.py target/release/gc-passwordless
+      - run: python3 tests/certificates_fixture.py target/release/gc-passwordless
       - run: python3 tests/json_contract.py target/release/gc-passwordless
       - run: python3 tests/external_signer_fixture.py target/release/gc-passwordless
   openssh-next:

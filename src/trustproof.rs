@@ -3,7 +3,7 @@
 use crate::trust::Error;
 use std::collections::BTreeSet;
 const MAGIC: &[u8] = b"SSHKRL\n\0";
-struct Wire<'a>(&'a [u8]);
+pub(crate) struct Wire<'a>(pub &'a [u8]);
 impl<'a> Wire<'a> {
     fn take(&mut self, n: usize) -> Result<&'a [u8], Error> {
         if n > self.0.len() {
@@ -13,21 +13,21 @@ impl<'a> Wire<'a> {
         self.0 = b;
         Ok(a)
     }
-    fn u32(&mut self) -> Result<u32, Error> {
+    pub fn u32(&mut self) -> Result<u32, Error> {
         Ok(u32::from_be_bytes(
             self.take(4)?.try_into().map_err(|_| Error::Profile)?,
         ))
     }
-    fn u64(&mut self) -> Result<u64, Error> {
+    pub fn u64(&mut self) -> Result<u64, Error> {
         Ok(u64::from_be_bytes(
             self.take(8)?.try_into().map_err(|_| Error::Profile)?,
         ))
     }
-    fn string(&mut self) -> Result<&'a [u8], Error> {
+    pub fn string(&mut self) -> Result<&'a [u8], Error> {
         let n = self.u32()? as usize;
         self.take(n)
     }
-    fn empty(&self) -> bool {
+    pub fn empty(&self) -> bool {
         self.0.is_empty()
     }
 }
@@ -86,21 +86,13 @@ fn supported(blob: &[u8]) -> Result<(), Error> {
     }
     Ok(())
 }
-/// Decode one canonical "type base64\n" line to its SSH wire form.
-pub(crate) fn wire_key(canonical: &str) -> Result<Vec<u8>, Error> {
-    let line = canonical.strip_suffix('\n').ok_or(Error::Profile)?;
-    if !crate::credential::canonical_device_key(line) {
-        return Err(Error::Profile);
-    }
-    let (name, encoded) = line.split_once(' ').ok_or(Error::Profile)?;
+/// Decode base64 whose padding OpenSSH or the caller has already checked.
+pub(crate) fn unbase64(encoded: &str) -> Option<Vec<u8>> {
     let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut blob = Vec::with_capacity(encoded.len() / 4 * 3);
     let (mut bits, mut held) = (0u32, 0);
     for b in encoded.trim_end_matches('=').bytes() {
-        let value = alphabet
-            .iter()
-            .position(|v| *v == b)
-            .ok_or(Error::Profile)?;
+        let value = alphabet.iter().position(|v| *v == b)?;
         bits = (bits << 6) | value as u32;
         held += 6;
         if held >= 8 {
@@ -109,6 +101,16 @@ pub(crate) fn wire_key(canonical: &str) -> Result<Vec<u8>, Error> {
             bits &= (1 << held) - 1;
         }
     }
+    Some(blob)
+}
+/// Decode one canonical "type base64\n" line to its SSH wire form.
+pub(crate) fn wire_key(canonical: &str) -> Result<Vec<u8>, Error> {
+    let line = canonical.strip_suffix('\n').ok_or(Error::Profile)?;
+    if !crate::credential::canonical_device_key(line) {
+        return Err(Error::Profile);
+    }
+    let (name, encoded) = line.split_once(' ').ok_or(Error::Profile)?;
+    let blob = unbase64(encoded).ok_or(Error::Profile)?;
     supported(&blob)?;
     if Wire(&blob).string()? != name.as_bytes() {
         return Err(Error::Profile);

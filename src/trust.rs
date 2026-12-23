@@ -705,3 +705,39 @@ pub(crate) fn diagnostic_record(s: &Store, n: &str) -> bool {
         _ => false,
     }
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn forged_report_lines_are_refused() {
+        let report = |id: &str, valid: &str, names: &str| {
+            format!(
+                "/dev/stdin:\n        Type: ssh-ed25519-cert-v01@openssh.com user certificate\n        \
+                 Public key: ED25519-CERT SHA256:x\n        \
+                 Signing CA: ED25519 SHA256:x (using ssh-ed25519)\n        \
+                 Key ID: \"{id}\"\n        Serial: 0\n        Valid: {valid}\n        \
+                 Principals: {names}\n        Critical Options: (none)\n        \
+                 Extensions: (none)\n"
+            )
+        };
+        let good = "from 2026-12-23T00:00:00 to 2026-12-23T00:01:00";
+        let me = "\n                me";
+        let (start, end) = cert_profile(&report("fixture", good, me), "me").unwrap();
+        assert_eq!(end - start, 60);
+        let serial = "fixture\"\n        Serial: 0";
+        let full = format!("{serial}\n        Valid: {good}\n        Principals:{me}");
+        let closed =
+            format!("{full}\n        Critical Options: (none)\n        Extensions: (none)");
+        for id in [serial, &full, &closed] {
+            for names in [me, "(none)"] {
+                for valid in [good, "forever"] {
+                    assert!(cert_profile(&report(id, valid, names), "me").is_err());
+                }
+            }
+        }
+        let extra = format!("{me}\n        Critical Options: (none)\n        Extensions: (none)");
+        for (valid, names) in [("forever", me), (good, "(none)"), (good, &extra)] {
+            assert!(cert_profile(&report("fixture", valid, names), "me").is_err());
+        }
+    }
+}
