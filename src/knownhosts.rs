@@ -74,7 +74,7 @@ fn parse_line(number: usize, line: &str) -> Result<Line<'_>, Entry> {
 fn matches_every_host(hosts: &str) -> bool {
     hosts
         .split(',')
-        .any(|p| p.contains('*') && p.bytes().all(|b| matches!(b, b'*' | b'?')))
+        .any(|p| radar::every_host_pattern(p.as_bytes()))
 }
 
 // Names that can be compared between lines: not hashed, negated or wildcards.

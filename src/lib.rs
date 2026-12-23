@@ -2,6 +2,7 @@
 use std::io::{self, Read};
 pub mod anchorvault;
 pub mod authority;
+pub mod certificates;
 pub mod credential;
 pub mod fresh;
 pub mod freshguard;

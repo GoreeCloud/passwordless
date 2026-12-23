@@ -1,6 +1,6 @@
 # Threat model
 
-> Internal revision rev.5 | Last edited 2026-12-22T18:34:18+00:00 | Development source; not released
+> Internal revision rev.6 | Last edited 2026-12-23T09:48:24+00:00 | Development source; not released
 
 This covers every command in the current development source. It says what each one
 protects, what it relies on, and what is still open. It is a self-review by the
@@ -62,12 +62,13 @@ and the current-state records need to live somewhere F cannot reach.
 
 `status`, `doctor`, `capabilities`, `policy default`, `policy check`,
 `audit ssh-config`, `migrate --dry-run`, `radar authorized-keys`,
-`radar known-hosts`, `radar compare-keys`, `device inspect`,
-`cert inspect`, `ssh profile`, `fresh key-id`
+`radar known-hosts`, `radar compare-keys`, `radar certificates`,
+`device inspect`, `cert inspect`, `ssh profile`, `fresh key-id`
 
 - **Main risk:** someone treats a clean result as permission to change a server.
 - **Controls:** results carry `authorized: false`. Migration always lists the steps
-  still required. CredentialRadar verdicts are compared with the real
+  still required. `radar certificates` reads the signed data, not `ssh-keygen` text that a
+  crafted key ID could forge. CredentialRadar verdicts are compared with the real
   ssh and sshd.
 - **Still open:** input may be forged or out of date. The SSH profile can be
   overridden on the command line, so it is a safe default and not enforcement.

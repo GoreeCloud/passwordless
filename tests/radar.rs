@@ -339,3 +339,77 @@ fn compare_finds_uneven_protection_without_disclosure() {
     let (code, output, _) = radar_kind("compare-keys", true, phone.as_bytes());
     assert!(code == Some(2) && output.contains("two_to_sixteen_file_headers_required"));
 }
+
+#[test]
+fn certificates_are_classified_without_disclosure() {
+    let d = Scratch::new();
+    d.key("ca", &["-t", "ed25519"]);
+    let key = d.key("subject", &["-t", "ed25519"]);
+    d.key("small", &["-t", "rsa", "-b", "2048"]);
+    let issue = |name: &str, args: &[&str]| {
+        assert!(Command::new("/usr/bin/ssh-keygen")
+            .args(["-q", "-s"])
+            .arg(d.0.join("ca"))
+            .args(["-I", "private-id"])
+            .args(args)
+            .arg(d.0.join(format!("{name}.pub")))
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success());
+        fs::read_to_string(d.0.join(format!("{name}-cert.pub"))).unwrap()
+    };
+    let forged = "x\"\n        Valid: forever\n        Principals: (none)";
+    let input = [
+        "# private-note\n".to_owned(),
+        issue(
+            "subject",
+            &["-n", "private-name", "-V", "-1m:+5m", "-O", "clear"],
+        ),
+        issue("small", &["-n", "private-name", "-V", "-1m:+90d"]),
+        issue(
+            "subject",
+            &["-n", "private-name", "-V", "-2m:-1m", "-I", forged],
+        ),
+        issue("subject", &["-h", "-n", "*"]),
+        format!("{key}\n"),
+        "ssh-ed25519-cert-v01@openssh.com AAAA private-note\n".to_owned(),
+    ]
+    .concat();
+    let (code, out, err) = radar_kind("certificates", true, input.as_bytes());
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    let ed = "ssh-ed25519-cert-v01@openssh.com";
+    let open = r#""no_source_command_or_restrict_limit""#;
+    let results = [
+        result(2, ed, "256", "", ""),
+        result(
+            3,
+            "ssh-rsa-cert-v01@openssh.com",
+            "2048",
+            "",
+            &format!(r#""rsa_below_3072_bits","valid_for_more_than_30_days",{open}"#),
+        ),
+        result(4, ed, "256", r#""expired""#, open),
+        result(5, ed, "256", r#""never_expires","matches_every_host""#, ""),
+        result(6, "ssh-ed25519", "null", r#""not_a_certificate""#, ""),
+        result(7, ed, "null", r#""rejected_by_openssh""#, ""),
+    ];
+    assert_eq!(
+        out,
+        format!(
+            "{}{}]}}\n",
+            r#"{"schema":1,"source":"untrusted_stdin_certificates","status":"review_required","entries":6,"entries_with_findings":4,"hardware_backed_entries":0,"clock_verified":false,"trusted":false,"authorized":false,"host_mutation":false,"results":["#,
+            results.join(",")
+        )
+    );
+    let (code, text, _) = radar_kind("certificates", false, input.as_bytes());
+    assert_eq!(code, Some(0));
+    assert!(text
+        .contains("line 5: ssh-ed25519-cert-v01@openssh.com, 256 bits\n  review: never_expires\n"));
+    for private in ["private-", "forever", "SHA256", "AAAA"] {
+        assert!(
+            !out.contains(private) && !text.contains(private),
+            "{private}"
+        );
+    }
+}

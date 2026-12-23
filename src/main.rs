@@ -4,8 +4,8 @@ use gc_passwordless::{
     recoveryapprove, recoveryseal, recoverytoken, signer,
 };
 use gc_passwordless::{
-    assess, bounded_input, credential, keycompare, knownhosts, local, migration_status, policy,
-    proof, radar, registry, ssh_profile, trust, CHECKS,
+    assess, bounded_input, certificates, credential, keycompare, knownhosts, local,
+    migration_status, policy, proof, radar, registry, ssh_profile, trust, CHECKS,
 };
 use std::{env, fs, io, process::ExitCode};
 
@@ -19,6 +19,7 @@ const COMMANDS: &[&str] = &[
     "radar authorized-keys",
     "radar known-hosts",
     "radar compare-keys",
+    "radar certificates",
     "migrate --dry-run",
     "policy default",
     "policy check",
@@ -95,7 +96,7 @@ fn help() {
         println!("  {command}");
     }
     println!("\nAudit and migration read an untrusted normalized sshd -T transcript from stdin.");
-    println!("Radar reads one authorized_keys or known_hosts file from stdin and reports line numbers and fixed labels only.");
+    println!("Radar reads one authorized_keys or known_hosts file, or SSH certificates, from stdin and reports line numbers and fixed labels only.");
     println!("To compare servers: tail -n +1 FILE FILE | gc-passwordless radar compare-keys");
     println!("Policy check and public credential inspection also read explicit stdin.");
     println!("Owner-local writes require explicit stores. No host changes, production credential issuance, authentication or authorization. Signer fixture creates disposable CA certificates only.");
@@ -263,6 +264,12 @@ fn radar_error(e: radar::Error, json: bool) -> u8 {
         eprintln!("CredentialRadar refused: {}", e.label());
     }
     2
+}
+fn radar_clock(json: bool) -> Result<u64, u8> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .map_err(|_| radar_error(radar::Error::Unavailable, json))
 }
 fn radar_output(report: &radar::Report, source: &'static str, json: bool) {
     let flagged = report
@@ -1640,11 +1647,8 @@ fn run() -> Result<(), u8> {
         ["radar", "authorized-keys"] => {
             let input = bounded_input(io::stdin().lock())
                 .map_err(|_| radar_error(radar::Error::Input, json))?;
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .ok()
-                .and_then(|d| i64::try_from(d.as_secs()).ok())
-                .ok_or_else(|| radar_error(radar::Error::Unavailable, json))?;
+            let now = i64::try_from(radar_clock(json)?)
+                .map_err(|_| radar_error(radar::Error::Unavailable, json))?;
             let report = radar::review(&input, now).map_err(|e| radar_error(e, json))?;
             radar_output(&report, "untrusted_stdin_authorized_keys", json);
         }
@@ -1653,6 +1657,13 @@ fn run() -> Result<(), u8> {
                 .map_err(|_| radar_error(radar::Error::Input, json))?;
             let c = keycompare::compare(&input).map_err(|e| radar_error(e, json))?;
             comparison_output(&c, json);
+        }
+        ["radar", "certificates"] => {
+            let input = bounded_input(io::stdin().lock())
+                .map_err(|_| radar_error(radar::Error::CertificateInput, json))?;
+            let report = certificates::review(&input, radar_clock(json)?)
+                .map_err(|e| radar_error(e, json))?;
+            radar_output(&report, "untrusted_stdin_certificates", json);
         }
         ["radar", "known-hosts"] => {
             let input = bounded_input(io::stdin().lock())

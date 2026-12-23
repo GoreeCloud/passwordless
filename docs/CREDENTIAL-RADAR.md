@@ -1,13 +1,15 @@
 # CredentialRadar
 
-> Internal revision rev.3 | Last edited 2026-12-22T18:34:18+00:00 | Development subset; not released
+> Internal revision rev.4 | Last edited 2026-12-23T09:48:24+00:00 | Development subset; not released
 
-CredentialRadar reviews one `authorized_keys` or `known_hosts` file and points out
-the entries that need a decision before a server goes password-free. The first file
-says who may log in. The second says which servers this machine trusts.
+CredentialRadar reviews SSH access files and points out the entries that need a
+decision before a server goes password-free. An `authorized_keys` file says who may log
+in, a `known_hosts` file says which servers this machine trusts, and a certificate says
+how long a key works and under which names.
 
     gc-passwordless radar authorized-keys < ~/.ssh/authorized_keys
     gc-passwordless radar known-hosts < ~/.ssh/known_hosts
+    cat ~/.ssh/*-cert.pub | gc-passwordless radar certificates
     gc-passwordless --json radar known-hosts < ~/.ssh/known_hosts
 
 It reads standard input only. It does not search for files, contact a server,
@@ -83,9 +85,38 @@ inside a file that looks like a `tail` header would be counted as a new file.
 Public keys are not secret, but the files show who can reach which server. Keep the
 copies private and delete them afterwards.
 
+## What it reports for certificates
+
+Each line holds one user or host certificate. `weak_key`, `expired`,
+`touch_not_required`, `rejected_by_openssh` and `malformed_entry` mean the same as above.
+`rejected_by_openssh` also covers a certificate that was changed after it was signed.
+
+| Finding | Meaning |
+|---|---|
+| `never_expires` | No end date, so the key works until its authority is replaced or the certificate is revoked |
+| `no_names_listed` | The certificate names no user or host. Before OpenSSH 10.3, one trusted through a `cert-authority` line can log in as any account with that line, and `ssh` accepts one for any host |
+| `matches_every_host` | A host certificate for `*`. Tested versions 9.6 and 10.0 refuse it; OpenSSH 10.3 and later support such wildcards |
+| `not_yet_valid` | The start date has not been reached |
+| `unsupported_critical_option` | sshd or ssh refuses the certificate because of an option it must understand |
+| `weak_authority_key` | The authority signed with DSA or RSA below 2048 bits |
+| `sha1_signature` | Signed with the old `ssh-rsa` method, which OpenSSH refuses by default |
+| `not_a_certificate` | A plain key was pasted where a certificate belongs |
+
+Advisories: `valid_for_more_than_30_days`, `rsa_below_3072_bits`, and
+`no_source_command_or_restrict_limit` for a user certificate with no source address limit,
+no forced command and at least one permission such as a terminal or forwarding.
+
+A result does not say whether anyone trusts the authority or whether the certificate has
+been revoked. To check one certificate against an authority you chose, use
+[CertGuard](TRUST-CERT.md).
+
+OpenSSH checks each certificate's encoding and signature. CredentialRadar then reads the
+signed data directly, because `ssh-keygen -L` prints key IDs and names exactly as written.
+A certificate can carry line breaks there and make that text show a false expiry.
+
 ## Status and exit codes
 
-For a single file, the status is `no_entries`, `no_selected_findings`, `advisories_only` or
+For one file or a set of certificates, the status is `no_entries`, `no_selected_findings`, `advisories_only` or
 `review_required`. A completed review exits 0 whatever it finds, so read the
 status. Refused input or an unavailable inspector exits 2.
 
@@ -93,7 +124,7 @@ status. Refused input or an unavailable inspector exits 2.
 
 - At most 64 KiB of text and 256 entries. Text containing a private key header is
   refused.
-- The 2048 and 3072-bit thresholds and the 30-day window are review defaults, not
+- The 2048 and 3072-bit thresholds and both 30-day limits are review defaults, not
   enforced policy.
 - The result covers the supplied text only. It does not cover other key files,
   `AuthorizedKeysCommand`, `sshd_config` limits, revocation lists or the validity
@@ -114,9 +145,10 @@ with disposable keys and no network listener. It covers entries sshd accepts and
 entries it ignores. That comparison corrected three assumptions made from reading
 the OpenSSH source: empty comma slots are allowed, seconds run to 61, and some
 option values depend on the server. `tests/known_hosts_fixture.py` does the same
-for 33 `known_hosts` files and the real `ssh` client.
+for 33 `known_hosts` files and the real `ssh` client. `tests/certificates_fixture.py`
+checks 29 certificates with both programs.
 
-Both run in CI against OpenSSH 9.6p1 on Ubuntu 24.04 and OpenSSH 10.0p2 on Debian 13.
+All three run in CI against OpenSSH 9.6p1 on Ubuntu 24.04 and OpenSSH 10.0p2 on Debian 13.
 Other versions are not qualified.
 
 Until December 22, 2026, an entry with an accented character or more than 8,192
