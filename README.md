@@ -26,6 +26,8 @@ See [TrustAnchor and CertGuard](docs/TRUST-CERT.md) for local CA/KRL snapshot an
 
 See [PassSSH](docs/PASS-SSH.md) for the explicit opt-in strict OpenSSH client profile and isolated real certificate authentication fixture. No managed live access yet.
 
+See [chip keys](docs/PASS-SSH.md#create-a-chip-key) for creating an SSH key inside a TPM 2.0 chip.
+
 See [PassSigner](docs/PASS-SIGNER.md) for the ephemeral, development-only certificate issuer.
 
 See [CertFlow](docs/CERTFLOW.md) for certificate-backed single-use local challenge verification.

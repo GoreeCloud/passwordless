@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Real SSH logins with a key held in a TPM 2.0 chip, through sshd on pipes.
+"""Real SSH logins with a chip key made by tools/chip_key.py, through sshd on pipes.
 
 Usage: tpm_ssh_fixture.py BINARY [--emulated TCTI]
 
@@ -11,17 +11,73 @@ enters a wrong PIN and clears the chip, so never point it at a real one.
 import json
 import os
 import pathlib
+import pty
 import pwd
 import re
 import secrets
+import select
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 
 SSH, SSHD, KEYGEN = "/usr/bin/ssh", "/usr/sbin/sshd", "/usr/bin/ssh-keygen"
 PTOOL = "/usr/bin/tpm2_ptool"
+TOOL = pathlib.Path(__file__).resolve().parent.parent / "tools/chip_key.py"
 LIBRARIES = [pathlib.Path(f"/usr/lib/{arch}-linux-gnu/pkcs11/libtpm2_pkcs11.so") for arch in ("x86_64", "aarch64")]
+
+
+class Watch:
+    """Look for a secret in every visible command line while a block runs."""
+
+    def __init__(self, secret):
+        self.secret, self.seen, self.active = secret.encode(), False, True
+        self.thread = threading.Thread(target=self.scan)
+
+    def scan(self):
+        while self.active:
+            for path in pathlib.Path("/proc").glob("[0-9]*/cmdline"):
+                try:
+                    self.seen |= self.secret in path.read_bytes()
+                except OSError:
+                    pass
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_):
+        self.active = False
+        self.thread.join()
+
+
+def typed(env, answers, *args):
+    """Run the tool on a terminal, answering one prompt at a time."""
+    pid, terminal = pty.fork()
+    if pid == 0:
+        os.execve("/usr/bin/python3", ["python3", "-I", "-B", str(TOOL), *map(str, args)], env)
+    output, answered, answers = b"", 0, list(answers)
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline:
+        if not select.select([terminal], [], [], 1)[0]:
+            continue
+        try:
+            data = os.read(terminal, 4096)
+        except OSError:
+            break
+        if not data:
+            break
+        output += data
+        if output[answered:].endswith(b": ") and answers:
+            answered = len(output)
+            # Wait for getpass to turn echo off before typing.
+            time.sleep(0.2)
+            os.write(terminal, answers.pop(0).encode() + b"\n")
+    code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+    os.close(terminal)
+    return code, output.decode()
 
 
 def main(binary, tcti, emulated):
@@ -34,7 +90,6 @@ def main(binary, tcti, emulated):
     with tempfile.TemporaryDirectory(prefix="gc-pw-tpmssh-") as directory:
         d = pathlib.Path(directory)
         store, pin_file, askpass = d / "store", d / "pin", d / "askpass"
-        store.mkdir(mode=0o700)
         env = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "TZ": "UTC", "HOME": str(d),
                "TPM2TOOLS_TCTI": tcti, "TPM2_PKCS11_TCTI": tcti, "TPM2_PKCS11_STORE": str(store),
                "TPM2_PKCS11_LOG_LEVEL": "0", "TSS2_LOG": "all+NONE",
@@ -55,18 +110,46 @@ def main(binary, tcti, emulated):
             return need("/usr/bin/tpm2_getcap", "handles-persistent")
 
         before = stored()
-        # Disposable PINs. tpm2_ptool takes them as arguments, which other local
-        # users can see, so this is not a pattern for a real key.
-        pin, wrong = secrets.token_hex(8), secrets.token_hex(8)
+        pin, wrong, changed = (secrets.token_hex(8) for _ in range(3))
         askpass.write_text(f"#!/bin/sh\nexec /bin/cat '{pin_file}'\n")
         askpass.chmod(0o700)
         pin_file.write_text(pin + "\n")
-        need(PTOOL, "init", "--transient-parent", "tpm2-tools-ecc-default", "--path", store)
-        need(PTOOL, "addtoken", "--pid", "1", "--sopin", secrets.token_hex(8), "--userpin", pin, "--label", "fixture", "--path", store)
-        need(PTOOL, "addkey", "--algorithm", "ecc256", "--label", "fixture", "--userpin", pin, "--path", store)
+        checks = 0
+
+        def refused(name, reason, answers, *args):
+            nonlocal checks
+            code, output = typed(env, answers, *args)
+            assert code == 1 and f"Stopped: {reason}" in output, (name, code, output[-200:])
+            assert not any(a and a in output for a in answers), (name, "typed PIN was shown")
+            print("PASS", name, flush=True)
+            checks += 1
+
+        refused("PINs that differ", "the two PINs do not match", [pin, wrong], "create", "fixture", store)
+        refused("short PIN", "use 6 to 32", ["12345"], "create", "fixture", store)
+        refused("repeated PIN", "that PIN is too easy", ["11111111"], "create", "fixture", store)
+        refused("unsafe label", "use a label", [], "create", "a b", store)
+        refused("missing key folder", "there is no key folder", [], "change-pin", "fixture", store)
+        assert not store.exists(), "a refused request left a folder"
+        no_terminal = subprocess.run([sys.executable, "-I", "-B", str(TOOL), "create", "fixture", str(store)], env=env, input=pin.encode() * 2,
+                                     capture_output=True, timeout=30, start_new_session=True)
+        assert no_terminal.returncode == 1 and b"a terminal is needed" in no_terminal.stderr and not store.exists()
+        with Watch(pin) as watch:
+            code, output = typed(env, [pin, pin], "create", "fixture", store)
+        assert code == 0 and not watch.seen, ("create", code, watch.seen, output[-300:])
+        assert pin not in output, "typed PIN was shown"
+        print("PASS key created; PIN not shown and not in any command line", flush=True)
+        checks += 2
+        assert all(p.stat().st_mode & 0o777 == (0o644 if p.name == "key.pub" else 0o600) for p in store.iterdir())
+        assert store.stat().st_mode & 0o777 == 0o700
+        refused("folder that already exists", "the folder already exists", [], "create", "fixture", store)
+        refused("unknown label", "no key with that label", [], "change-pin", "other", store)
+        store.chmod(0o755)
+        refused("folder open to others", "the key folder must be a private folder", [], "change-pin", "fixture", store)
+        store.chmod(0o700)
         lines = need(KEYGEN, "-D", library).decode().splitlines()
         assert len(lines) == 1 and lines[0].startswith("ecdsa-sha2-nistp256 "), "one P-256 chip key expected"
         public = " ".join(lines[0].split()[:2]) + "\n"
+        assert (store / "key.pub").read_text() == public.strip() + " fixture\n"
         assert not any(b"PRIVATE KEY" in p.read_bytes() for p in store.iterdir() if p.is_file())
         (d / "chip.pub").write_text(public)
 
@@ -138,6 +221,19 @@ LogLevel QUIET
             login("wrong PIN", False, by_key)
             pin_file.write_text(pin + "\n")
             login("correct PIN after a wrong one", True, by_key)
+            refused("PIN change with a wrong PIN", "wrong PIN", [wrong], "change-pin", "fixture", store)
+        with Watch(changed) as watch:
+            code, output = typed(env, [pin, changed, changed], "change-pin", "fixture", store)
+        assert code == 0 and "PIN changed." in output and not watch.seen and changed not in output, ("change-pin", code, output[-200:])
+        if emulated:
+            login("old PIN after a change", False, by_key)
+        pin_file.write_text(changed + "\n")
+        if emulated:
+            # The emulated chip locks after three wrong PINs, which were just used up.
+            assert re.search(rb"inLockout:\s+1", need("/usr/bin/tpm2_getcap", "properties-variable")), "lockout expected"
+            login("correct PIN while the chip is locked", False, by_key)
+            need("/usr/bin/tpm2_dictionarylockout", "--clear-lockout")
+        login("new PIN after a change", True, by_key)
         revoke(d / "chip.pub")
         login("revoked chip key", False, by_key)
         login("certificate for a revoked chip key", False, by_certificate, *certificate)
@@ -149,13 +245,22 @@ LogLevel QUIET
         env["TPM2_PKCS11_TCTI"] = chip
         assert stored() == before, "the chip's stored keys changed"
         if emulated:
+            # Prove that the watch works: tpm2_ptool does expose a PIN this way.
+            leaky = d / "leaky"
+            leaky.mkdir(mode=0o700)
+            need(PTOOL, "init", "--transient-parent", "tpm2-tools-ecc-default", "--path", leaky)
+            with Watch(wrong) as watch:
+                need(PTOOL, "addtoken", "--pid", "1", "--sopin", "fixture", "--userpin", wrong, "--label", "x", "--path", leaky)
+            assert watch.seen, "the command-line watch missed a known leak"
+            checks += 1
             need("/usr/bin/tpm2_clear", "-c", "p")
             login("chip key after the chip is cleared", False, by_key)
             with (d / "authorized_keys").open("a") as keys:
                 keys.write("restrict,pty " + (d / "other.pub").read_text())
             login("separate recovery key after the chip is cleared", True, by_key, "-i", str(d / "other"), chip=False)
         shutil.rmtree(store)
-        print(f"{count} chip-key SSH logins behaved as expected; no stored chip keys changed; no network listener", flush=True)
+        print(f"{count} chip-key SSH logins and {checks} chip_key.py checks behaved as expected; "
+              "no stored chip keys changed; no network listener", flush=True)
 
 
 if __name__ == "__main__":
