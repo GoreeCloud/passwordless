@@ -1,6 +1,6 @@
 # Changelogs
 
-> Internal revision rev.1 | Last edited 2026-12-23T09:48:24+00:00 | Development subset; not released
+> Internal revision rev.2 | Last edited 2026-12-24T02:51:48+00:00 | Development subset; not released
 
 There are no releases. The version stays at 0.1.0 while the project is in development.
 Older entries are summaries; the linked pull requests have the full record.
@@ -10,6 +10,7 @@ Older entries are summaries; the linked pull requests have the full record.
 - Added `radar certificates`, checked against the real `sshd` and `ssh`.
 - Added the documentation files that every GoreeCloud repository needs.
 - Tested a device key inside a real TPM 2.0 chip for the first time.
+- Tested SSH logins with a chip key, on a real chip and in CI on an emulated one.
 
 ## 2026-12-22
 

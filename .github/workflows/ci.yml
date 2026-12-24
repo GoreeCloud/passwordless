@@ -46,3 +46,8 @@ jobs:
           docker run --rm -v "$PWD:/work:ro"
           debian@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
           sh /work/tests/openssh_next.sh /work /work/target/release/gc-passwordless
+      # The same image with an emulated TPM. Runners have no real chip.
+      - run: >-
+          docker run --rm -v "$PWD:/work:ro"
+          debian@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
+          sh /work/tests/tpm_emulated.sh /work /work/target/release/gc-passwordless
