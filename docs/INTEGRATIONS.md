@@ -1,6 +1,6 @@
 # Integrations
 
-> Internal revision rev.1 | Last edited 2026-12-23T09:48:24+00:00 | Development subset; not released
+> Internal revision rev.2 | Last edited 2026-12-24T02:51:48+00:00 | Development subset; not released
 
 Passwordless runs on its own today. It connects to no GoreeCloud service, opens no network
 connection and sends no telemetry.
@@ -24,7 +24,8 @@ All applicable systems must work and be tested before Passwordless can be called
 |---|---|---|
 | OpenSSH | All key, certificate and signature checks | Called by fixed path with a cleared environment, a time limit and an output limit |
 | GNU coreutils | `timeout`, `date` and `sha256sum` | Same boundary |
-| tpm2-tools | Optional hardware test only | Temporary key; nothing is stored in the chip |
+| tpm2-tools and tpm2-pkcs11 | Optional chip-key tests only | Temporary key; nothing is stored in the chip |
+| swtpm and tpm2-abrmd | Emulated chip in CI only | Disposable container |
 | OpenSSL | Test signer only | Not used by the tool |
 
 The Rust program has no third-party crates and does no cryptography of its own.

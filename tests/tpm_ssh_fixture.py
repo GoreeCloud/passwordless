@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""Real SSH logins with a key held in a TPM 2.0 chip, through sshd on pipes.
+
+Usage: tpm_ssh_fixture.py BINARY [--emulated TCTI]
+
+Needs tpm2-tools, libtpm2-pkcs11-1 and libtpm2-pkcs11-tools. The default TCTI is the
+local chip. The parent key is re-created on each use, so nothing is stored in the chip,
+and the wrapped key is deleted with the temporary folder. With --emulated, the test also
+enters a wrong PIN and clears the chip, so never point it at a real one.
+"""
+import json
+import os
+import pathlib
+import pwd
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import tempfile
+
+SSH, SSHD, KEYGEN = "/usr/bin/ssh", "/usr/sbin/sshd", "/usr/bin/ssh-keygen"
+PTOOL = "/usr/bin/tpm2_ptool"
+LIBRARIES = [pathlib.Path(f"/usr/lib/{arch}-linux-gnu/pkcs11/libtpm2_pkcs11.so") for arch in ("x86_64", "aarch64")]
+
+
+def main(binary, tcti, emulated):
+    if os.getuid() == 0:
+        raise RuntimeError("fixture must run as unprivileged user")
+    user = pwd.getpwuid(os.getuid()).pw_name
+    if not re.fullmatch(r"[a-zA-Z0-9_-]+", user):
+        raise RuntimeError("unsupported fixture account")
+    library = str(next(p for p in LIBRARIES if p.exists()))
+    with tempfile.TemporaryDirectory(prefix="gc-pw-tpmssh-") as directory:
+        d = pathlib.Path(directory)
+        store, pin_file, askpass = d / "store", d / "pin", d / "askpass"
+        store.mkdir(mode=0o700)
+        env = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "TZ": "UTC", "HOME": str(d),
+               "TPM2TOOLS_TCTI": tcti, "TPM2_PKCS11_TCTI": tcti, "TPM2_PKCS11_STORE": str(store),
+               "TPM2_PKCS11_LOG_LEVEL": "0", "TSS2_LOG": "all+NONE",
+               "DISPLAY": "none", "SSH_ASKPASS": str(askpass), "SSH_ASKPASS_REQUIRE": "force"}
+        if emulated and "DBUS_SESSION_BUS_ADDRESS" in os.environ:
+            env["DBUS_SESSION_BUS_ADDRESS"] = os.environ["DBUS_SESSION_BUS_ADDRESS"]
+
+        def run(*args, data=b""):
+            return subprocess.run([str(a) for a in args], env=env, input=data, capture_output=True, timeout=60)
+
+        def need(*args, data=b""):
+            result = run(*args, data=data)
+            if result.returncode:
+                raise RuntimeError(f"setup failed: {pathlib.Path(str(args[0])).name} {args[1]}")
+            return result.stdout
+
+        def stored():
+            return need("/usr/bin/tpm2_getcap", "handles-persistent")
+
+        before = stored()
+        # Disposable PINs. tpm2_ptool takes them as arguments, which other local
+        # users can see, so this is not a pattern for a real key.
+        pin, wrong = secrets.token_hex(8), secrets.token_hex(8)
+        askpass.write_text(f"#!/bin/sh\nexec /bin/cat '{pin_file}'\n")
+        askpass.chmod(0o700)
+        pin_file.write_text(pin + "\n")
+        need(PTOOL, "init", "--transient-parent", "tpm2-tools-ecc-default", "--path", store)
+        need(PTOOL, "addtoken", "--pid", "1", "--sopin", secrets.token_hex(8), "--userpin", pin, "--label", "fixture", "--path", store)
+        need(PTOOL, "addkey", "--algorithm", "ecc256", "--label", "fixture", "--userpin", pin, "--path", store)
+        lines = need(KEYGEN, "-D", library).decode().splitlines()
+        assert len(lines) == 1 and lines[0].startswith("ecdsa-sha2-nistp256 "), "one P-256 chip key expected"
+        public = " ".join(lines[0].split()[:2]) + "\n"
+        assert not any(b"PRIVATE KEY" in p.read_bytes() for p in store.iterdir() if p.is_file())
+        (d / "chip.pub").write_text(public)
+
+        for name in ("host", "other"):
+            need(KEYGEN, "-q", "-t", "ed25519", "-N", "", "-f", d / name)
+        (d / "known_hosts").write_text("fixture.invalid " + (d / "host.pub").read_text())
+        (d / "ssh.conf").write_bytes(need(binary, "ssh", "profile"))
+        (d / "ssh.conf").chmod(0o600)
+        policy = d / "policy"
+        policy.mkdir(mode=0o700)
+        need(binary, "policy", "save", policy, data=need(binary, "policy", "default"))
+        issued = json.loads(need(binary, "--json", "signer", "fixture", policy, user, "300", data=public.encode()))
+        (d / "ca.pub").write_text(issued["ca_public_key"] + "\n")
+        (d / "chip-cert.pub").write_text(issued["certificate"] + "\n")
+
+        def revoke(source):
+            (d / "revoked").unlink(missing_ok=True)
+            need(KEYGEN, "-q", "-k", "-f", d / "revoked", source)
+
+        def config(name, trust):
+            # StrictModes is off only because the disposable files live under /tmp.
+            (d / name).write_text(f"""HostKey {d}/host
+PidFile {d}/pid
+{trust}
+RevokedKeys {d}/revoked
+StrictModes no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+UsePAM no
+PermitRootLogin no
+DisableForwarding yes
+PermitTTY no
+PermitUserRC no
+ForceCommand /bin/echo fixture-authenticated
+AllowUsers {user}
+LogLevel QUIET
+""")
+            return d / name
+
+        by_certificate = config("certificate.conf", f"TrustedUserCAKeys {d}/ca.pub\nAuthorizedKeysFile none")
+        by_key = config("key.conf", f"AuthorizedKeysFile {d}/authorized_keys")
+        (d / "authorized_keys").write_text(f"restrict,pty {public}")
+        revoke("/dev/null")
+        count = 0
+
+        def login(name, expected, conf, *options, chip=True):
+            nonlocal count
+            # IdentitiesOnly in the strict profile ignores chip keys that are not named.
+            provider = ["-o", f"PKCS11Provider={library}", "-i", str(d / "chip.pub")] if chip else []
+            # The strict profile sets BatchMode, which would also refuse the PIN prompt.
+            result = run(SSH, "-F", d / "ssh.conf", "-o", "BatchMode=no", "-o", "NumberOfPasswordPrompts=1",
+                         "-o", f"ProxyCommand={SSHD} -i -e -f {conf}", "-o", "LogLevel=QUIET",
+                         "-o", f"UserKnownHostsFile={d}/known_hosts", *provider, *options, "-l", user, "fixture.invalid", "ignored")
+            accepted = result.returncode == 0 and result.stdout == b"fixture-authenticated\n"
+            assert accepted or (result.returncode == 255 and not result.stdout), (name, result.returncode)
+            assert accepted is expected, (name, "accepted" if accepted else "refused")
+            print("PASS", name, flush=True)
+            count += 1
+
+        certificate = ("-o", f"CertificateFile={d}/chip-cert.pub")
+        login("chip key with a short-lived certificate", True, by_certificate, *certificate)
+        login("chip key without its certificate", False, by_certificate)
+        login("certificate with another private key", False, by_certificate, *certificate, "-i", str(d / "other"), chip=False)
+        login("chip key listed in authorized_keys", True, by_key)
+        login("chip key that was not named", False, by_key, "-o", f"PKCS11Provider={library}", chip=False)
+        if emulated:
+            # A wrong PIN counts toward the chip's lockout, so never on a real chip.
+            pin_file.write_text(wrong + "\n")
+            login("wrong PIN", False, by_key)
+            pin_file.write_text(pin + "\n")
+            login("correct PIN after a wrong one", True, by_key)
+        revoke(d / "chip.pub")
+        login("revoked chip key", False, by_key)
+        login("certificate for a revoked chip key", False, by_certificate, *certificate)
+        revoke("/dev/null")
+        # The folder alone is useless: without the chip it cannot sign.
+        chip = env["TPM2_PKCS11_TCTI"]
+        env["TPM2_PKCS11_TCTI"] = "device:/dev/null"
+        login("copied key folder without the chip", False, by_key)
+        env["TPM2_PKCS11_TCTI"] = chip
+        assert stored() == before, "the chip's stored keys changed"
+        if emulated:
+            need("/usr/bin/tpm2_clear", "-c", "p")
+            login("chip key after the chip is cleared", False, by_key)
+            with (d / "authorized_keys").open("a") as keys:
+                keys.write("restrict,pty " + (d / "other.pub").read_text())
+            login("separate recovery key after the chip is cleared", True, by_key, "-i", str(d / "other"), chip=False)
+        shutil.rmtree(store)
+        print(f"{count} chip-key SSH logins behaved as expected; no stored chip keys changed; no network listener", flush=True)
+
+
+if __name__ == "__main__":
+    options = sys.argv[2:]
+    if options and (len(options) != 2 or options[0] != "--emulated" or options[1].startswith("device")):
+        raise SystemExit("usage: tpm_ssh_fixture.py BINARY [--emulated TCTI]")
+    main(str(pathlib.Path(sys.argv[1]).resolve(strict=True)), options[1] if options else "device:/dev/tpmrm0", bool(options))

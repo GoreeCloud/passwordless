@@ -1,6 +1,6 @@
 # Planned features
 
-> Internal revision rev.1 | Last edited 2026-12-23T09:48:24+00:00 | Development subset; not released
+> Internal revision rev.2 | Last edited 2026-12-24T02:51:48+00:00 | Development subset; not released
 
 None of this works yet. The [roadmap](ROADMAP.md) sets the order and the gate for each
 milestone, and there are no delivery dates.
@@ -8,7 +8,7 @@ milestone, and there are no delivery dates.
 | Priority | Capability | Depends on | Accepted when |
 |---|---|---|---|
 | Next | Guided key replacement plan in CredentialRadar | Nothing; read-only | The plan keeps a tested way in at every step |
-| Next | Lasting TPM device key | An agreed recovery key | Login, chip loss and recovery are tested |
+| Next | Lasting TPM device key | A tested recovery key, and a way to set a PIN privately | A real login works, and access is regained without the chip |
 | Next | PassSSH: SSH with short-lived certificates | Managed certificate issuer | Isolated login, lockout and revocation tests pass |
 | Next | SafeSwitch: staged move away from passwords | PassSSH | A second working login is proven before each change |
 | Later | PassSudo, PassLogin and PassApprove | PassSSH and recovery drills | Each approval is tied to one exact action, and failures deny access |

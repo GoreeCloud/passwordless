@@ -1,6 +1,6 @@
 # Implemented features
 
-> Internal revision rev.1 | Last edited 2026-12-23T09:48:24+00:00 | Development subset; not released
+> Internal revision rev.2 | Last edited 2026-12-24T02:51:48+00:00 | Development subset; not released
 
 Everything here is source code tested with disposable keys. Nothing is released,
 installed or used for real access, and no result grants access. [Features](FEATURES.md)
@@ -16,7 +16,7 @@ has the details and test evidence for each part.
 | Certificates | Checks a certificate against a chosen authority and revocation list | [Guide](TRUST-CERT.md) |
 | Revocation | Versioned local revocation with a linked history | [Guide](TRUSTLEDGER.md) |
 | Recovery evidence | Signed reviews, journals and receipts. It never repairs anything | [Guide](RECOVERYGUARD.md) |
-| SSH profile | Generates a strict client profile, tested with a real certificate login | [Guide](PASS-SSH.md) |
+| SSH profile | Generates a strict client profile, tested with real certificate logins, including a key held in a TPM 2.0 chip | [Guide](PASS-SSH.md) |
 
 ## Supported platforms
 
@@ -26,7 +26,7 @@ Linux on AMD64 and ARM64, tested with OpenSSH 9.6p1, and on AMD64 with OpenSSH 1
 ## Known limitations
 
 - There is no login service, background process, graphical interface or phone app.
-- Keys inside a TPM 2.0 chip were tested once, with a temporary key on one Intel laptop.
-  FIDO security keys are untested.
+- Chip keys were tested with temporary keys on one Intel laptop and on an emulated chip.
+  Passwordless cannot create or manage them yet. FIDO security keys are untested.
 - Interrupted processes are tested. Power loss and disk faults are not.
 - No independent security review has been done.
