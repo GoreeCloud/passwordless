@@ -8,17 +8,39 @@ Local development validation: OpenSSH 9.6p1 Ubuntu-3ubuntu13.20, Rust 1.85.0. Ho
 
 ## Keys held in a TPM 2.0 chip
 
-> Section added 2026-12-24T02:51:48+00:00
+> Section added 2026-12-24T02:51:48+00:00; edited 2026-12-24T03:49:32+00:00
 
 A P-256 key inside a TPM 2.0 chip can log in with this profile, either with a short-lived
 certificate or as a plain key in `authorized_keys`. OpenSSH reaches the chip through
-`tpm2-pkcs11`. Passwordless does not create or manage chip keys yet.
+`tpm2-pkcs11`.
+
+### Create a chip key
+
+    python3 -I tools/chip_key.py create LABEL
+
+This asks for a new PIN at a hidden prompt, creates the key inside the chip and prints the
+public key. The files go to `~/.tpm2_pkcs11`, or to a folder you name. They are useless
+without the chip, and nothing is stored in the chip itself.
+
+    python3 -I tools/chip_key.py change-pin LABEL
+
+The PIN needs 6 to 32 characters. It is never put in a command line, where other users on
+the machine could see it. `tpm2_ptool` does that, and passes a value made from the PIN to
+other programs too. **There is no PIN reset:** if the PIN is lost, create a new key.
+
+To log in with it:
+
+    ssh -o PKCS11Provider=/usr/lib/x86_64-linux-gnu/pkcs11/libtpm2_pkcs11.so -i ~/.tpm2_pkcs11/key.pub HOST
+
+On ARM64, use `aarch64` in that path.
+
+### What was tested
 
 `tests/tpm_ssh_fixture.py` tests this against `sshd` on pipes with no network listener:
 
     python3 tests/tpm_ssh_fixture.py target/release/gc-passwordless
 
-It needs `tpm2-tools`, `libtpm2-pkcs11-1`, `libtpm2-pkcs11-tools` and access to
+The test creates its key with `tools/chip_key.py`. It needs `tpm2-tools`, `libtpm2-pkcs11-1`, `libtpm2-pkcs11-tools` and access to
 `/dev/tpmrm0`. It stores nothing in the chip and deletes the key afterwards. CI runs it
 against an emulated chip (`tests/tpm_emulated.sh`), where it also enters a wrong PIN and
 clears the chip.
@@ -28,6 +50,7 @@ clears the chip.
 | Chip key with its short-lived certificate, or listed in `authorized_keys` | Accepted |
 | Chip key without its certificate, or the certificate with another key | Refused |
 | Wrong PIN | Refused; the correct PIN still works afterwards |
+| PIN changed | The old PIN is refused and the new one works |
 | Chip key revoked, with or without a certificate | Refused |
 | Copied key folder on a machine without the chip | Refused |
 | Chip cleared | Refused; a separate recovery key still logs in |
@@ -38,9 +61,9 @@ Things to know before using a real key:
   file with `-i` as well as `PKCS11Provider`.
 - **Allow the PIN prompt.** The profile sets `BatchMode yes`, which also blocks the PIN.
   Use `-o BatchMode=no` for a key with a PIN.
-- **`tpm2_ptool init` stores a parent key in the chip by default.** Use
-  `--transient-parent` to avoid that.
-- **`tpm2_ptool` takes PINs as command arguments,** which other users on the machine can
-  see. The test uses throwaway PINs. A real key needs a safer way to set one.
+- **Do not use `tpm2_ptool` for a real key.** It shows the PIN in command lines, and its
+  `init` stores a parent key in the chip by default.
+- **Anyone running as your account can use the key while the PIN is unlocked.** The chip
+  stops the key from being copied, not from being used on that machine.
 - **Wrong PINs count toward the chip's lockout,** which other uses of the chip share.
 - **Keep a separate recovery key.** A cleared or broken chip cannot be recovered.

@@ -1,6 +1,6 @@
 # Implemented features
 
-> Internal revision rev.2 | Last edited 2026-12-24T02:51:48+00:00 | Development subset; not released
+> Internal revision rev.3 | Last edited 2026-12-24T03:49:32+00:00 | Development subset; not released
 
 Everything here is source code tested with disposable keys. Nothing is released,
 installed or used for real access, and no result grants access. [Features](FEATURES.md)
@@ -11,6 +11,7 @@ has the details and test evidence for each part.
 | CredentialRadar | Reviews `authorized_keys`, `known_hosts` and SSH certificates, and compares servers | [Guide](CREDENTIAL-RADAR.md) |
 | Diagnostics | Reports host readiness and reviews an SSH server configuration transcript | [Guide](FOUNDATION.md) |
 | Policy | Local policy revisions that can only become stricter | [Guide](POLICYVAULT.md) |
+| Chip keys | Creates an SSH key inside a TPM 2.0 chip and changes its PIN | [Guide](PASS-SSH.md) |
 | Devices | Enrolls and revokes Ed25519 and P-256 device keys | [Guide](REGISTRY-NONCE.md) |
 | Challenges | Single-use, short-lived challenges for keys and certificates | [Guide](CERTFLOW.md) |
 | Certificates | Checks a certificate against a chosen authority and revocation list | [Guide](TRUST-CERT.md) |
@@ -27,6 +28,6 @@ Linux on AMD64 and ARM64, tested with OpenSSH 9.6p1, and on AMD64 with OpenSSH 1
 
 - There is no login service, background process, graphical interface or phone app.
 - Chip keys were tested with temporary keys on one Intel laptop and on an emulated chip.
-  Passwordless cannot create or manage them yet. FIDO security keys are untested.
+  They need a separate Python helper. FIDO security keys are untested.
 - Interrupted processes are tested. Power loss and disk faults are not.
 - No independent security review has been done.

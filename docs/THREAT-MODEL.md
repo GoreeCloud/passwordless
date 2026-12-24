@@ -1,6 +1,6 @@
 # Threat model
 
-> Internal revision rev.6 | Last edited 2026-12-23T09:48:24+00:00 | Development source; not released
+> Internal revision rev.7 | Last edited 2026-12-24T03:49:32+00:00 | Development source; not released
 
 This covers every command in the current development source. It says what each one
 protects, what it relies on, and what is still open. It is a self-review by the
@@ -171,3 +171,18 @@ No released version was affected, because there is none.
 | Power-loss and disk-fault tests | Lost or partial revocations | GC-PW-003 |
 | Dependency findings resolved or accepted | OpenSSH and its libraries do the cryptography | GC-PW-008 |
 | Independent security review | This document is a self-review | GC-PW-008 |
+
+## Chip key helper
+
+> Section added 2026-12-24T03:49:32+00:00
+
+`tools/chip_key.py` runs separately from the main program.
+
+- **Main risk:** another user on the machine learns the PIN, or the owner believes the chip
+  protects more than it does.
+- **Controls:** the PIN is read only from a terminal with echo off and never appears in a
+  command line. An existing key folder is never overwritten, and a failed run removes only
+  the folder it created. Other people cannot read the folder.
+- **Still open:** malware running as the owner can capture the PIN or use the key while it
+  is unlocked. Python cannot reliably erase the PIN from memory. Wrong guesses are limited
+  by the chip's own lockout, which other uses of the chip share.
