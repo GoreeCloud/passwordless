@@ -1,9 +1,13 @@
 # Changelogs
 
-> Internal revision rev.3 | Last edited 2026-12-24T03:49:32+00:00 | Development subset; not released
+> Internal revision rev.4 | Last edited 2026-12-26T10:34:52+00:00 | Development subset; not released
 
 There are no releases. The version stays at 0.1.0 while the project is in development.
 Older entries are summaries; the linked pull requests have the full record.
+
+## 2026-12-26
+
+- Fixed: `tools/chip_key.py create` refused an empty key folder left by other tools. It now uses one that is empty, private and not a link.
 
 ## 2026-12-23
 

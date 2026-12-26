@@ -137,10 +137,20 @@ def run(*args):
     return result.stdout.decode()
 
 
+def private_folder(folder):
+    """True for a real folder that belongs to this user and is closed to others."""
+    info = folder.lstat()
+    return stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077
+
+
 def create(library, folder, label):
-    if folder.exists() or folder.is_symlink():
+    # Other tpm2-pkcs11 tools leave an empty folder behind. That one may be used.
+    empty = folder.exists() and private_folder(folder) and not any(folder.iterdir())
+    if not empty and (folder.exists() or folder.is_symlink()):
         raise Stop("the folder already exists; nothing was changed")
     pin = new_pin("New PIN: ")
+    if empty:
+        folder.rmdir()  # fails if anything was added meanwhile
     folder.mkdir(mode=0o700)
     try:
         # A parent key that is re-created on each use, so the chip stores nothing.
@@ -214,8 +224,7 @@ def main(args):
     if args[0] == "change-pin":
         if not folder.exists():
             raise Stop("there is no key folder there")
-        info = folder.lstat()
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        if not private_folder(folder):
             raise Stop("the key folder must be a private folder that you own")
     os.umask(0o077)
     os.environ["TPM2_PKCS11_STORE"] = str(folder)

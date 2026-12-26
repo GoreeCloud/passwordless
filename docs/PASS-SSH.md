@@ -8,7 +8,7 @@ Local development validation: OpenSSH 9.6p1 Ubuntu-3ubuntu13.20, Rust 1.85.0. Ho
 
 ## Keys held in a TPM 2.0 chip
 
-> Section added 2026-12-24T02:51:48+00:00; edited 2026-12-24T03:49:32+00:00
+> Section added 2026-12-24T02:51:48+00:00; edited 2026-12-26T10:34:52+00:00
 
 A P-256 key inside a TPM 2.0 chip can log in with this profile, either with a short-lived
 certificate or as a plain key in `authorized_keys`. OpenSSH reaches the chip through
@@ -19,7 +19,8 @@ certificate or as a plain key in `authorized_keys`. OpenSSH reaches the chip thr
     python3 -I tools/chip_key.py create LABEL
 
 This asks for a new PIN at a hidden prompt, creates the key inside the chip and prints the
-public key. The files go to `~/.tpm2_pkcs11`, or to a folder you name. They are useless
+public key. The files go to `~/.tpm2_pkcs11`, or to a folder you name. The folder must be
+new, or empty and private. The files are useless
 without the chip, and nothing is stored in the chip itself.
 
     python3 -I tools/chip_key.py change-pin LABEL

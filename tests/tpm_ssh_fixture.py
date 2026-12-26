@@ -133,6 +133,16 @@ def main(binary, tcti, emulated):
         no_terminal = subprocess.run([sys.executable, "-I", "-B", str(TOOL), "create", "fixture", str(store)], env=env, input=pin.encode() * 2,
                                      capture_output=True, timeout=30, start_new_session=True)
         assert no_terminal.returncode == 1 and b"a terminal is needed" in no_terminal.stderr and not store.exists()
+        # An empty folder is accepted only when it is private and not a link.
+        store.mkdir(mode=0o755)
+        store.chmod(0o755)
+        refused("empty folder open to others", "the folder already exists", [], "create", "fixture", store)
+        store.chmod(0o700)
+        link = d / "link"
+        link.symlink_to(store)
+        refused("link to an empty folder", "the folder already exists", [], "create", "fixture", link)
+        refused("PINs that differ for an empty folder", "the two PINs do not match", [pin, wrong], "create", "fixture", store)
+        assert store.is_dir() and not any(store.iterdir()), "a refused request changed the empty folder"
         with Watch(pin) as watch:
             code, output = typed(env, [pin, pin], "create", "fixture", store)
         assert code == 0 and not watch.seen, ("create", code, watch.seen, output[-300:])
@@ -245,6 +255,11 @@ LogLevel QUIET
         env["TPM2_PKCS11_TCTI"] = chip
         assert stored() == before, "the chip's stored keys changed"
         if emulated:
+            # The key above used an empty folder. Also create one where none exists.
+            fresh = d / "fresh"
+            code, output = typed(env, [pin, pin], "create", "fixture", fresh)
+            assert code == 0 and (fresh / "key.pub").read_text() != (store / "key.pub").read_text(), ("fresh", code, output[-200:])
+            checks += 1
             # Prove that the watch works: tpm2_ptool does expose a PIN this way.
             leaky = d / "leaky"
             leaky.mkdir(mode=0o700)
